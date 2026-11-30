@@ -39,7 +39,7 @@ Open `http://127.0.0.1:8787/admin` and sign in with the `ADMIN_TOKEN` from `.env
 Point any Gemini SDK at the gateway and use the gateway token as the "API key":
 
 ```bash
-curl https://YOUR-PROJECT.vercel.app/v1beta/models/gemini-2.5-flash:generateContent \
+curl https://YOUR-PROJECT.vercel.app/v1beta/models/gemini-3.8-flash:generateContent \
   -H "x-goog-api-key: gk-YOUR_CLIENT_TOKEN" -H "content-type: application/json" \
   -d '{"contents":[{"parts":[{"text":"Hello"}]}]}'
 ```
@@ -52,7 +52,7 @@ const ai = new GoogleGenAI({ apiKey: 'gk-…', httpOptions: { baseUrl: 'https://
 ```python
 # OpenAI SDK, via Gemini's OpenAI-compatible endpoint
 client = OpenAI(api_key="gk-…", base_url="https://YOUR-PROJECT.vercel.app/openai/v1")
-client.chat.completions.create(model="gemini-2.5-flash", messages=[{"role": "user", "content": "Hi"}])
+client.chat.completions.create(model="gemini-3.8-flash", messages=[{"role": "user", "content": "Hi"}])
 ```
 
 Routes: `/v1beta/*` and `/v1/*` (native, streaming included), `/v1beta/openai/*` and the alias `/openai/v1/*` (OpenAI-compatible). The client token is accepted as `x-goog-api-key`, `Authorization: Bearer`, or `?key=`.
@@ -73,7 +73,7 @@ When a call fails, the router reacts as follows:
 | `429` per-minute | Project cools down for that model for Google's `retryDelay` (default 60s), then retry on another key |
 | `429` per-day / `limit: 0` | Project marked exhausted for that model until midnight Pacific, then retry |
 | `400/403` API key invalid, blocked, or service disabled; `401` | Key marked **invalid** until you re-enable or test it in the admin UI, then retry |
-| `503` overloaded | Backoff and retry; if every attempt fails, switch to `FALLBACK_MODELS` once. Does not trip the breaker |
+| `503` overloaded | Backoff and retry on another key. If a fallback model is set, switch to it after 2 tries (default: `gemini-3.8-flash` and `gemini-3.5-flash` → `gemini-3.5-flash-lite`; change it with `FALLBACK_MODELS`). The response then carries an `x-gateway-fallback-model` header. Does not trip the breaker |
 | `500/502/504`, network error | Backoff and retry. After `BREAKER_THRESHOLD` failures in a row the key's breaker opens (30s, 60s, … up to 10 min) |
 | other `4xx` | Returned to the client unchanged, with no retry, because the request itself is wrong |
 
@@ -87,7 +87,7 @@ Without limits, the router relies on Google's 429 responses. If you add your tie
 
 ```json
 { "default": { "rpm": 10, "tpm": 250000, "rpd": 250 },
-  "gemini-2.5-pro": { "rpm": 5, "rpd": 100 } }
+  "gemini-3.8-flash": { "rpm": 5, "rpd": 100 } }
 ```
 
 Counters are shared through the database. Two requests arriving at exactly the same moment can both take the last slot; when that happens, Google's 429 catches it and the router fails over.

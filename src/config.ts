@@ -35,6 +35,9 @@ function int(v: string | undefined, d: number): number {
   return n;
 }
 
+/** Used when FALLBACK_MODELS is not set. Set FALLBACK_MODELS= (empty) to turn fallbacks off. */
+export const DEFAULT_FALLBACKS = 'gemini-3.8-flash=gemini-3.5-flash-lite,gemini-3.5-flash=gemini-3.5-flash-lite';
+
 export function parseFallbacks(v: string | undefined): Record<string, string> {
   const out: Record<string, string> = {};
   for (const pair of (v ?? '').split(',')) {
@@ -62,7 +65,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     defaultCooldownMs: int(env.DEFAULT_COOLDOWN_MS, 60_000),
     retryBackoffMs: int(env.RETRY_BACKOFF_MS, 250),
     requestTimeoutMs: int(env.REQUEST_TIMEOUT_MS, 280_000),
-    fallbackModels: parseFallbacks(env.FALLBACK_MODELS),
+    fallbackModels: parseFallbacks(env.FALLBACK_MODELS ?? DEFAULT_FALLBACKS),
     breakerThreshold: int(env.BREAKER_THRESHOLD, 3),
     breakerBaseMs: int(env.BREAKER_BASE_MS, 30_000),
     breakerMaxMs: int(env.BREAKER_MAX_MS, 600_000),

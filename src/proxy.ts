@@ -6,7 +6,7 @@ import { sleep } from './time.js';
 
 export interface ProxyRequest {
   method: string;
-  /** Upstream path, e.g. /v1beta/models/gemini-2.5-flash:generateContent */
+  /** Upstream path, e.g. /v1beta/models/gemini-3.8-flash:generateContent */
   path: string;
   /** Query string with the client's `key` already removed. */
   query: URLSearchParams;
@@ -90,8 +90,9 @@ export class Proxy {
     let attempts = 0;
     let waited = 0;
     let last: Failure | null = null;
-    let overloaded = false;
+    let overloaded = 0;
     const what = req.model ?? req.path;
+    const fallback = allowFallback && req.model ? this.cfg.fallbackModels[req.model] : undefined;
 
     while (attempts < this.cfg.maxAttempts) {
       if (req.signal?.aborted) return gatewayError(499, 'CANCELLED', 'Client closed request');
@@ -161,7 +162,9 @@ export class Proxy {
           break;
         case 'overloaded':
           // Model-wide overload, not the key's fault: don't trip the breaker.
-          overloaded = true;
+          overloaded++;
+          // Overload is model-wide, so more keys rarely help: with a fallback model, switch after 2 tries.
+          if (fallback && overloaded >= 2) break;
           await sleep(this.backoff(attempts));
           break;
         case 'transient':
@@ -169,14 +172,15 @@ export class Proxy {
           await sleep(this.backoff(attempts));
           break;
       }
+      if (fallback && overloaded >= 2) break;
     }
 
-    if (overloaded && allowFallback && req.model) {
-      const fb = this.cfg.fallbackModels[req.model];
-      if (fb) {
-        this.log(`${req.client.name} ${req.model} overloaded on all keys, falling back to ${fb}`);
-        return this.handle(rewriteModel(req, normModel(fb)), false);
-      }
+    if (overloaded && fallback) {
+      this.log(`${req.client.name} ${req.model} overloaded, falling back to ${fallback}`);
+      const res = await this.handle(rewriteModel(req, normModel(fallback)), false);
+      const headers = new Headers(res.headers);
+      headers.set('x-gateway-fallback-model', fallback);
+      return new Response(res.body, { status: res.status, headers });
     }
 
     if (last && (last.kind === 'transient' || last.kind === 'overloaded' || last.kind === 'network')) {

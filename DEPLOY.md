@@ -85,7 +85,7 @@ The output ends with your URL, e.g. `https://gemini-key-router.vercel.app`.
 - `https://YOUR-PROJECT.vercel.app/admin`: sign in with `ADMIN_TOKEN`.
 - Send a test request with a client token:
   ```bash
-  curl https://YOUR-PROJECT.vercel.app/v1beta/models/gemini-2.5-flash:generateContent \
+  curl https://YOUR-PROJECT.vercel.app/v1beta/models/gemini-3.8-flash:generateContent \
     -H "x-goog-api-key: gk-YOUR_CLIENT_TOKEN" -H "content-type: application/json" \
     -d '{"contents":[{"parts":[{"text":"Hello"}]}]}'
   ```
