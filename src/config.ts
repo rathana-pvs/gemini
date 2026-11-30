@@ -1,0 +1,71 @@
+export interface Config {
+  port: number;
+  host: string;
+  /** Secret used to encrypt Gemini keys at rest (AES-256-GCM). */
+  masterKey: string;
+  /** Bearer token for /admin endpoints. */
+  adminToken: string;
+  /** Supabase Postgres connection string. Required on Vercel; dev falls back to local PGlite. */
+  databaseUrl: string | null;
+  /** Local PGlite data directory used by `npm run dev` when DATABASE_URL is not set. */
+  pgliteDir: string;
+  upstreamBase: string;
+  /** Max upstream calls per client request (across keys). */
+  maxAttempts: number;
+  /** How long a request may wait in total for a cooling key to free up before we answer 429. */
+  queueMaxWaitMs: number;
+  /** Cooldown applied on 429 when Google does not send a retryDelay. */
+  defaultCooldownMs: number;
+  /** Base delay for exponential backoff after a transient (5xx / network) failure. */
+  retryBackoffMs: number;
+  /** Timeout until upstream response headers arrive. */
+  requestTimeoutMs: number;
+  /** model -> fallback model, used when the primary model is overloaded on every key. */
+  fallbackModels: Record<string, string>;
+  breakerThreshold: number;
+  breakerBaseMs: number;
+  breakerMaxMs: number;
+  logRequests: boolean;
+}
+
+function int(v: string | undefined, d: number): number {
+  if (v === undefined || v === '') return d;
+  const n = Number(v);
+  if (!Number.isFinite(n)) throw new Error(`Invalid number: ${v}`);
+  return n;
+}
+
+export function parseFallbacks(v: string | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const pair of (v ?? '').split(',')) {
+    const [from, to] = pair.split('=').map((s) => s?.trim().toLowerCase());
+    if (from && to) out[from] = to;
+  }
+  return out;
+}
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  const masterKey = env.MASTER_KEY ?? '';
+  const adminToken = env.ADMIN_TOKEN ?? '';
+  if (masterKey.length < 16) throw new Error('MASTER_KEY must be set (16+ chars). Run `npm run setup` to generate a .env.');
+  if (adminToken.length < 16) throw new Error('ADMIN_TOKEN must be set (16+ chars). Run `npm run setup` to generate a .env.');
+  return {
+    port: int(env.PORT, 8787),
+    host: env.HOST || '127.0.0.1',
+    masterKey,
+    adminToken,
+    databaseUrl: env.DATABASE_URL || null,
+    pgliteDir: env.PGLITE_DIR || './data/pglite',
+    upstreamBase: (env.UPSTREAM_BASE || 'https://generativelanguage.googleapis.com').replace(/\/+$/, ''),
+    maxAttempts: int(env.MAX_ATTEMPTS, 4),
+    queueMaxWaitMs: int(env.QUEUE_MAX_WAIT_MS, 3_000),
+    defaultCooldownMs: int(env.DEFAULT_COOLDOWN_MS, 60_000),
+    retryBackoffMs: int(env.RETRY_BACKOFF_MS, 250),
+    requestTimeoutMs: int(env.REQUEST_TIMEOUT_MS, 280_000),
+    fallbackModels: parseFallbacks(env.FALLBACK_MODELS),
+    breakerThreshold: int(env.BREAKER_THRESHOLD, 3),
+    breakerBaseMs: int(env.BREAKER_BASE_MS, 30_000),
+    breakerMaxMs: int(env.BREAKER_MAX_MS, 600_000),
+    logRequests: env.LOG_REQUESTS !== 'false',
+  };
+}

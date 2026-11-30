@@ -1,0 +1,37 @@
+// Local server: `npm run dev`. Uses Supabase when DATABASE_URL is set, otherwise a local PGlite database.
+import { serve } from '@hono/node-server';
+import { loadConfig } from './config.js';
+import type { Db } from './db.js';
+import { pgDb } from './db.js';
+import { SCHEMA } from './schema.js';
+import { createGateway } from './gateway.js';
+
+const cfg = loadConfig();
+let db: Db;
+if (cfg.databaseUrl) {
+  db = pgDb(cfg.databaseUrl);
+  console.log('Database: Postgres from DATABASE_URL');
+} else {
+  const { pgliteDb } = await import('./pglite.js');
+  db = await pgliteDb(cfg.pgliteDir);
+  console.log(`Database: local PGlite at ${cfg.pgliteDir} (set DATABASE_URL to use Supabase)`);
+}
+await db.exec(SCHEMA);
+
+const { app, store } = createGateway(cfg, db);
+const { keys } = await store.counts();
+
+const server = serve({ fetch: app.fetch, port: cfg.port, hostname: cfg.host }, (info) => {
+  console.log(`Gemini key router listening on http://${info.address}:${info.port}`);
+  console.log(`  keys: ${keys}   admin: http://${info.address}:${info.port}/admin`);
+});
+
+const shutdown = () => {
+  console.log('Shutting down…');
+  server.close(() => {
+    db.close().finally(() => process.exit(0));
+  });
+  setTimeout(() => process.exit(0), 5_000).unref();
+};
+process.on('SIGINT', shutdown);
+process.on('SIGTERM', shutdown);

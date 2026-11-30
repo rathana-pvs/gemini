@@ -1,0 +1,74 @@
+-- Generated from src/schema.ts. Paste into Supabase → SQL Editor, or run `npm run db:setup`.
+create table if not exists gkr_keys (
+  id             bigserial primary key,
+  label          text    not null default '',
+  key_enc        text    not null,
+  key_hash       text    not null unique,
+  key_last4      text    not null,
+  project        text,
+  tier           text    not null default 'free',
+  priority       integer not null default 0,
+  limits         jsonb   not null default '{}'::jsonb,
+  enabled        boolean not null default true,
+  invalid_reason text,
+  failures       integer not null default 0,
+  breaker_until  bigint  not null default 0,
+  last_used_at   bigint  not null default 0,
+  last_error     text,
+  last_error_at  bigint  not null default 0,
+  created_at     bigint  not null
+);
+
+create table if not exists gkr_clients (
+  id         bigserial primary key,
+  name       text    not null,
+  token_hash text    not null unique,
+  token_enc  text,
+  rpm        integer,
+  enabled    boolean not null default true,
+  created_at bigint  not null
+);
+
+-- Per (quota scope, model): cooldowns, daily exhaustion and daily request count.
+-- scope = 'p:<project>' (keys in one Google project share quota) or 'k:<key id>'.
+create table if not exists gkr_model_state (
+  scope          text    not null,
+  model          text    not null,
+  cooldown_until bigint  not null default 0,
+  exhausted_day  text,
+  rpd_day        text,
+  rpd            integer not null default 0,
+  primary key (scope, model)
+);
+
+-- One row per upstream call; the last 60s give live RPM / TPM. Old rows are pruned.
+create table if not exists gkr_events (
+  id        bigserial primary key,
+  scope     text    not null,
+  model     text    not null,
+  client_id bigint  not null,
+  at        bigint  not null,
+  tokens    integer not null default 0
+);
+create index if not exists gkr_events_scope_idx  on gkr_events (scope, model, at);
+create index if not exists gkr_events_client_idx on gkr_events (client_id, at);
+create index if not exists gkr_events_at_idx     on gkr_events (at);
+
+create table if not exists gkr_usage (
+  day       text    not null,
+  key_id    bigint  not null,
+  client_id bigint  not null,
+  model     text    not null,
+  requests  integer not null default 0,
+  tokens    bigint  not null default 0,
+  errors    integer not null default 0,
+  primary key (day, key_id, client_id, model)
+);
+
+-- Supabase exposes the public schema over its REST API. Row level security with no
+-- policies blocks that path; the gateway connects as the table owner and is unaffected.
+alter table gkr_keys        enable row level security;
+alter table gkr_clients     enable row level security;
+alter table gkr_model_state enable row level security;
+alter table gkr_events      enable row level security;
+alter table gkr_usage       enable row level security;

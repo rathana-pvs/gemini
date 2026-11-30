@@ -1,0 +1,30 @@
+{
+  "name": "gemini-key-router",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Central Gemini API gateway with a multi-key pool, quota-aware routing and automatic failover.",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "setup": "node scripts/init-env.mjs",
+    "dev": "tsx watch --env-file-if-exists=.env src/dev.ts",
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "db:setup": "tsx --env-file-if-exists=.env scripts/db-setup.ts",
+    "db:import-sqlite": "tsx --env-file-if-exists=.env --disable-warning=ExperimentalWarning scripts/import-sqlite.ts",
+    "test": "node --import tsx --test test/*.test.ts"
+  },
+  "dependencies": {
+    "@hono/node-server": "^2.1.11",
+    "hono": "^4.13.23",
+    "postgres": "^4.2.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
+    "@types/node": "^22.20.7",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
