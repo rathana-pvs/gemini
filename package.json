@@ -5,7 +5,7 @@
   "description": "Central Gemini API gateway with a multi-key pool, quota-aware routing and automatic failover.",
   "type": "module",
   "engines": {
-    "node": ">=20"
+    "node": "22.x"
   },
   "scripts": {
     "setup": "node scripts/init-env.mjs",
@@ -25,6 +25,6 @@
     "@electric-sql/pglite": "^0.6.1",
     "@types/node": "^22.20.7",
     "tsx": "^4.23.15",
-    "typescript": "^7.0.2"
+    "typescript": "^5.9.3"
   }
 }
