@@ -5,7 +5,7 @@ About 15 minutes. You need a free [Supabase](https://supabase.com) account and a
 ## 1. Create the Supabase database
 
 1. In Supabase, click **New project**.
-   - **Region:** *Southeast Asia (Singapore)*. It must match the Vercel region (`sin1` in `vercel.json`), so each database call takes only a few milliseconds.
+   - **Region:** the same region as Vercel (`hnd1` = Tokyo in `vercel.json`; use `sin1` for Singapore), so each database call takes only a few milliseconds.
    - Set a database password and save it.
 2. When the project is ready, click **Connect** at the top, then choose **Transaction pooler**. Copy that URI. It looks like:
    ```
