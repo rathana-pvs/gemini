@@ -12,7 +12,13 @@ export interface Db {
  * prepared statements are off because the pooler does not support them.
  */
 export function pgDb(url: string): Db {
-  const sql = postgres(url, { prepare: false, max: 5, idle_timeout: 20, connect_timeout: 10 });
+  const sql = postgres(url, {
+    prepare: false,
+    max: 5,
+    idle_timeout: 20,
+    connect_timeout: 10,
+    onnotice: () => {}, // hide "already exists, skipping" notices from the idempotent schema
+  });
   return {
     query: async (text, params = []) => (await sql.unsafe(text, params as any[])) as any,
     exec: async (text) => {
