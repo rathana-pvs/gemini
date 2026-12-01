@@ -6,6 +6,9 @@ export interface Client {
   name: string;
   rpm: number | null;
   enabled: boolean;
+  /** Set when this client is a registered device; null for legacy gateway tokens. */
+  userId: number | null;
+  deviceId: number | null;
 }
 
 /** How long a serverless instance trusts its cached client list. Revocations apply within this time. */
@@ -23,11 +26,24 @@ export class ClientRegistry {
 
   private async ensure(): Promise<void> {
     if (Date.now() - this.loadedAt < CACHE_MS) return;
-    const rows = await this.db.query('select id, name, token_hash, rpm, enabled from gkr_clients');
+    const rows = await this.db.query(
+      `select c.id, c.name, c.token_hash, c.rpm, c.enabled, d.id as device_id, d.user_id, u.enabled as user_enabled
+       from gkr_clients c
+       left join gkr_devices d on d.client_id = c.id
+       left join gkr_users u on u.id = d.user_id`,
+    );
     this.byHash = new Map(
       rows.map((r: any) => [
         r.token_hash,
-        { id: Number(r.id), name: r.name, rpm: r.rpm == null ? null : Number(r.rpm), enabled: !!r.enabled },
+        {
+          id: Number(r.id),
+          name: r.name,
+          rpm: r.rpm == null ? null : Number(r.rpm),
+          // A disabled user turns off every one of their devices.
+          enabled: !!r.enabled && r.user_enabled !== false,
+          userId: r.user_id == null ? null : Number(r.user_id),
+          deviceId: r.device_id == null ? null : Number(r.device_id),
+        },
       ]),
     );
     this.loadedAt = Date.now();
@@ -57,7 +73,8 @@ export class ClientRegistry {
 
   async list() {
     const rows = await this.db.query(
-      'select id, name, rpm, enabled, created_at, token_enc is not null as has_token from gkr_clients order by id',
+      `select id, name, rpm, enabled, created_at, token_enc is not null as has_token from gkr_clients c
+       where not exists (select 1 from gkr_devices d where d.client_id = c.id) order by id`,
     );
     return rows.map((r: any) => ({
       id: Number(r.id),

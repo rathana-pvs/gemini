@@ -4,7 +4,7 @@ import { parseProxyUrl } from './proxyPool.js';
 const LIST_URL = 'https://proxy.webshare.io/api/v2/proxy/list/';
 
 export async function listWebshareProxies(apiKey: string) {
-  const entries: Array<{ url: URL; label: string; priority: number }> = [];
+  const entries: Array<{ url: URL; label: string; priority: number; countryCode: string | null }> = [];
   const signal = AbortSignal.timeout(25_000);
 
   for (let page = 1; page <= 40; page++) {
@@ -24,7 +24,9 @@ export async function listWebshareProxies(apiKey: string) {
       const endpoint = parseProxyUrl(`http://${host}:${item.port}`);
       endpoint.username = encodeURIComponent(item.username);
       endpoint.password = encodeURIComponent(item.password);
-      entries.push({ url: endpoint, label: `Webshare ${item.country_code ?? ''}`.trim(), priority: 0 });
+      const countryCode = typeof item.country_code === 'string' && /^[A-Za-z]{2}$/.test(item.country_code)
+        ? item.country_code.toUpperCase() : null;
+      entries.push({ url: endpoint, label: `Webshare ${countryCode ?? ''}`.trim(), priority: 0, countryCode });
     }
     if (!data.next) return entries;
   }

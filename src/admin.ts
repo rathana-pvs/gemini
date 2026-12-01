@@ -7,15 +7,21 @@ import { pacificDay } from './time.js';
 import type { ProxyPool } from './proxyPool.js';
 import { proxyAdmin } from './proxyAdmin.js';
 import { ADMIN_PAGE } from './adminPage.js';
+import type { UserDirectory } from './users.js';
+import { userAdmin } from './userAdmin.js';
+import type { LeaseStore } from './leases.js';
+import { leaseAdmin } from './leaseAdmin.js';
 
 interface Deps {
   cfg: Config;
   store: KeyStore;
   clients: ClientRegistry;
   pool: ProxyPool;
+  users: UserDirectory;
+  leases: LeaseStore;
 }
 
-export function adminRoutes({ cfg, store, clients, pool }: Deps) {
+export function adminRoutes({ cfg, store, clients, pool, users, leases }: Deps) {
   const r = new Hono();
 
   r.get('/', (c) => c.html(ADMIN_PAGE));
@@ -27,7 +33,9 @@ export function adminRoutes({ cfg, store, clients, pool }: Deps) {
     await next();
   });
 
-  r.route('/api/proxies', proxyAdmin(pool, { enabled: cfg.useProxyPool, webshareApiKey: cfg.webshareApiKey }));
+  r.route('/api', userAdmin(users, leases));
+  r.route('/api/leases', leaseAdmin(leases));
+  r.route('/api/proxies', proxyAdmin(pool, leases, { webshareApiKey: cfg.webshareApiKey }));
 
   // ---- keys ---------------------------------------------------------------
   r.get('/api/keys', async (c) => c.json(await store.snapshot()));
@@ -67,9 +75,7 @@ export function adminRoutes({ cfg, store, clients, pool }: Deps) {
         headers: { 'x-goog-api-key': k.apiKey },
         signal: AbortSignal.timeout(15_000),
       };
-      const endpoint = cfg.useProxyPool ? await pool.select() : null;
-      if (cfg.useProxyPool && !endpoint) return c.json({ ok: false, error: 'No outbound proxy is available' }, 503);
-      const res = endpoint ? await pool.fetch(endpoint, url, init) : await fetch(url, init);
+      const res = await fetch(url, init);
       const text = await res.text();
       if (res.ok) {
         await store.clearInvalid(k.id);

@@ -107,7 +107,25 @@ All admin API routes need `Authorization: Bearer $ADMIN_TOKEN`.
 | GET/POST/PATCH/DELETE | `/admin/api/clients[/:id]` | manage gateway tokens (`{name, rpm?}`) |
 | GET | `/admin/api/clients/:id/token` | show a client's token again |
 | POST | `/admin/api/clients/:id/regenerate` | issue a new token (the old one stops working) |
-| GET | `/admin/api/usage?day=YYYY-MM-DD` | usage by client and by model |
+| GET | `/admin/api/usage?day=YYYY-MM-DD` | usage by user, by client or device, and by model |
+| GET/POST/PATCH/DELETE | `/admin/api/users[/:id]` | manage users (`{name, email?, enabled?}`); deleting a user removes their devices |
+| POST | `/admin/api/users/:id/enrollments` | one-time device enrollment code (`{hours?}`, default 24) |
+| GET/PATCH/DELETE | `/admin/api/devices[/:id]` | list (`?user_id=`), rename, disable (`{name?, enabled?, rpm?}`) or remove devices |
+
+## Users and devices
+
+Each anti_bot_browser install is a **device** that belongs to a **user**. Usage is recorded per device, and so per user.
+
+1. In the admin UI, open **Users & devices**, add a user and choose **Enrollment code**.
+2. On the PC, exchange the code once for a device token:
+   ```bash
+   curl -X POST https://YOUR-SERVER/api/devices/enroll -H 'content-type: application/json' \
+     -d '{"code":"en-…","pc_id":"<id from data/pc_identity.json>","name":"Office PC"}'
+   ```
+   The answer contains a `dv-…` token. It's stored only as a hash and can't be shown again. Enrolling the same `pc_id` again under the same user keeps the device and replaces its token.
+3. The device uses that token like any gateway token (as `x-goog-api-key` or `Bearer`). `GET /api/me` returns its user and device.
+
+Disabling a user disables all of their devices. Other serverless instances pick up revocations within 10 seconds.
 
 ## Scripts
 
@@ -125,23 +143,33 @@ All admin API routes need `Authorization: Bearer $ADMIN_TOKEN`.
 - **Vercel's free plan** limits each request to 300s, and the plan is for non-commercial use. **Supabase's free plan** pauses a project after a week without activity.
 - Client revocations (disable, delete, new token) reach every instance within 10 seconds.
 
-## Outbound proxy pool
+## Proxy pool and leases
 
-Open **Admin → Proxies** to add HTTP(S) proxy URLs, set priorities, or disable and remove entries.
-For Basic authentication, use a URL such as `http://username:password@proxy.example.com:8080`
-with percent-encoded credentials. The full URL is encrypted with `MASTER_KEY`.
-The dashboard displays only the scheme, host and port.
+Proxies are for customers only. The gateway always calls Gemini directly.
 
-Set `USE_PROXY_POOL=true` to send Gemini calls through the pool. The gateway prefers higher
-priorities and rotates among equal-priority entries by least recent use. If a connection fails
-before response headers, that proxy cools down for 30 seconds and the gateway can try another.
-With routing enabled, an empty or unavailable pool returns HTTP 503.
+**Adding proxies.** Open **Admin → Proxies → Add proxy** to add an HTTP(S) proxy URL with a label, two-letter country code and priority (higher is leased first). For Basic authentication, use a URL such as `http://username:password@proxy.example.com:8080` with percent-encoded credentials. The full URL is encrypted with `MASTER_KEY`, and the dashboard shows only the scheme, host and port.
 
-For Webshare, set `WEBSHARE_API_KEY` on the server, then select **Import from Webshare**.
-It imports valid direct endpoints from the default plan. Repeating the import skips identical
-URLs and leaves existing entries in place. Remove stale entries in the dashboard.
-For a Webshare backbone endpoint, add its URL manually.
+**Webshare.** Open **Admin → Sources** and add a label and API key for each Webshare account, then choose **Import proxies**. Imports load valid direct endpoints with their country, and skip URLs already in the pool. API keys are encrypted and shown only by their last four characters. Removing an account leaves imported proxies in the pool. A legacy `WEBSHARE_API_KEY` environment variable is available as **Import from server account**.
 
-Existing Supabase deployments need the new table before using the Proxies tab. Apply the
+**Leases.** A device asks for a proxy for one of its profiles:
+
+| Method | Path (device token) | |
+|---|---|---|
+| GET | `/api/proxies/leases` | this user's active leases |
+| POST | `/api/proxies/leases` | `{profile_id, country?}`. Asking again for the same profile returns the same lease |
+| GET | `/api/proxies/leases/:id` | one lease, active or ended |
+| POST | `/api/proxies/leases/:id/move` | `{profile_id, device_id?}`, to another profile or another device of the same user |
+| POST | `/api/proxies/leases/:id/swap` | `{country?}`, give up this proxy and get a different one for the same profile |
+| DELETE | `/api/proxies/leases/:id` | release |
+
+Rules:
+- A proxy has at most one active lease, and a device profile holds at most one. The database enforces both, so racing requests can't share a proxy.
+- A released proxy rests for `LEASE_COOLING_HOURS` (default 24) before another user can lease it. The user who released it can take it back at once, and is offered proxies they held before first.
+- Disabling or deleting a proxy, revoking a lease, or deleting a user ends the affected leases. Every change is kept in the lease history (**Admin → Leases → History**).
+- A lease answer carries a SOCKS5 login for the relay (`RELAY_HOST`, `RELAY_PORT`; username = lease ID). Until the relay runs, `LEASE_UPSTREAM_CREDENTIALS=true` also returns the upstream proxy URL, for testing only.
+
+Admin API: `GET /admin/api/leases?state=active|ended&user_id=`, `GET /admin/api/leases/:id/events`, `POST /admin/api/leases/:id/revoke` (`{note?}`).
+
+Existing Supabase deployments need the new tables before using these pages. Apply the
 updated `supabase/schema.sql` or run `npm run db:setup` against the deployment database.
 Local development applies the schema on startup.

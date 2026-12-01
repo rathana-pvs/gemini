@@ -466,12 +466,16 @@ export class KeyStore {
       this.db.query(
         `select ${group} as name, sum(u.requests) as requests, sum(u.tokens) as tokens, sum(u.errors) as errors
          from gkr_usage u left join gkr_clients c on c.id = u.client_id
+           left join gkr_devices d on d.client_id = u.client_id
+           left join gkr_users us on us.id = d.user_id
          where u.day = $1 group by ${group} order by sum(u.requests) desc`,
         [day],
       );
     const fix = (rows: any[]) =>
       rows.map((r) => ({ name: r.name, requests: n(r.requests), tokens: n(r.tokens), errors: n(r.errors) }));
-    const [byClient, byModel] = await Promise.all([q('c.name'), q('u.model')]);
-    return { day, byClient: fix(byClient), byModel: fix(byModel) };
+    // Legacy tokens (no user) are grouped under "(legacy tokens)"; deleted clients under "(deleted)".
+    const userName = `case when c.id is null then '(deleted)' else coalesce(us.name, '(legacy tokens)') end`;
+    const [byClient, byModel, byUser] = await Promise.all([q('c.name'), q('u.model'), q(userName)]);
+    return { day, byClient: fix(byClient), byModel: fix(byModel), byUser: fix(byUser) };
   }
 }

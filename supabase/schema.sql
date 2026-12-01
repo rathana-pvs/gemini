@@ -1,4 +1,3 @@
--- Generated from src/schema.ts. Paste into Supabase → SQL Editor, or run `npm run db:setup`.
 create table if not exists gkr_keys (
   id             bigserial primary key,
   label          text    not null default '',
@@ -72,7 +71,6 @@ alter table gkr_clients     enable row level security;
 alter table gkr_model_state enable row level security;
 alter table gkr_events      enable row level security;
 alter table gkr_usage       enable row level security;
-
 create table if not exists gkr_proxies (
   id             bigserial primary key,
   label          text    not null default '',
@@ -86,3 +84,89 @@ create table if not exists gkr_proxies (
 );
 
 alter table gkr_proxies enable row level security;
+
+create table if not exists gkr_webshare_accounts (
+  id        bigserial primary key,
+  label     text not null default '',
+  key_enc   text not null,
+  key_hash  text not null unique,
+  key_last4 text not null,
+  enabled   boolean not null default true
+);
+alter table gkr_webshare_accounts enable row level security;
+
+create table if not exists gkr_settings (
+  name  text primary key,
+  value jsonb not null
+);
+alter table gkr_settings enable row level security;
+
+-- Customers. Proxies and billing belong to a user; a user owns one or more devices.
+create table if not exists gkr_users (
+  id         bigserial primary key,
+  name       text    not null,
+  email      text,
+  enabled    boolean not null default true,
+  created_at bigint  not null
+);
+alter table gkr_users enable row level security;
+
+-- One anti_bot_browser install (a PC). Its gateway token is the linked gkr_clients row,
+-- so rate limits and usage keep working per client_id.
+create table if not exists gkr_devices (
+  id           bigserial primary key,
+  user_id      bigint not null references gkr_users (id) on delete cascade,
+  client_id    bigint not null unique references gkr_clients (id) on delete cascade,
+  pc_id        text   not null,
+  last_seen_at bigint not null default 0,
+  last_ip      text,
+  created_at   bigint not null,
+  unique (user_id, pc_id)
+);
+alter table gkr_devices enable row level security;
+
+-- One-time codes an admin gives a user to register a device.
+create table if not exists gkr_enrollments (
+  code_hash  text   primary key,
+  user_id    bigint not null references gkr_users (id) on delete cascade,
+  expires_at bigint not null,
+  used_at    bigint,
+  device_id  bigint,
+  created_at bigint not null
+);
+alter table gkr_enrollments enable row level security;
+
+-- Proxy leasing. A proxy is held by at most one user at a time (gkr_leases_proxy_active).
+alter table gkr_proxies add column if not exists country_code        text;
+-- After a release the proxy rests until this time before another user can lease it.
+alter table gkr_proxies add column if not exists lease_cooling_until bigint not null default 0;
+alter table gkr_proxies add column if not exists last_user_id        bigint;
+
+create table if not exists gkr_leases (
+  id          text   primary key,
+  proxy_id    bigint references gkr_proxies (id) on delete set null,
+  user_id     bigint not null references gkr_users (id) on delete cascade,
+  device_id   bigint references gkr_devices (id) on delete set null,
+  profile_id  text,
+  secret_hash text   not null,
+  secret_enc  text   not null,
+  state       text   not null default 'active',
+  started_at  bigint not null,
+  ended_at    bigint,
+  end_reason  text
+);
+create unique index if not exists gkr_leases_proxy_active   on gkr_leases (proxy_id) where state = 'active';
+-- One proxy per profile: a device's profile holds at most one active lease.
+create unique index if not exists gkr_leases_profile_active on gkr_leases (device_id, profile_id) where state = 'active';
+create index if not exists gkr_leases_user_idx on gkr_leases (user_id, state);
+alter table gkr_leases enable row level security;
+
+create table if not exists gkr_lease_events (
+  id       bigserial primary key,
+  lease_id text   not null references gkr_leases (id) on delete cascade,
+  at       bigint not null,
+  kind     text   not null,
+  detail   jsonb  not null default '{}'::jsonb
+);
+create index if not exists gkr_lease_events_lease_idx on gkr_lease_events (lease_id, at);
+alter table gkr_lease_events enable row level security;
