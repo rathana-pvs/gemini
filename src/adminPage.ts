@@ -13,6 +13,9 @@ export const ADMIN_PAGE = /* html */ `<!doctype html>
     font:14px/1.45 system-ui, -apple-system, Segoe UI, Roboto, sans-serif }
   header { display:flex; gap:12px; align-items:center; padding:14px 20px; border-bottom:1px solid var(--line); background:var(--card) }
   header h1 { font-size:16px; margin:0; flex:1 } main { padding:20px; max-width:1200px; margin:0 auto; display:grid; gap:20px }
+  [hidden] { display:none !important }
+  nav { max-width:1200px; margin:0 auto; padding:16px 20px 0 }
+  nav button[aria-pressed="true"] { color:var(--accent); border-color:var(--accent) }
   section { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:16px }
   h2 { font-size:14px; margin:0 0 12px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted) }
   table { width:100%; border-collapse:collapse } th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top }
@@ -41,7 +44,11 @@ export const ADMIN_PAGE = /* html */ `<!doctype html>
 </div>
 <div id="appRoot" hidden>
 <header><h1>Gemini Key Router</h1><span class="muted" id="updated"></span><button onclick="refresh()">Refresh</button><button onclick="logout()">Sign out</button></header>
-<main>
+<nav class="row" aria-label="Management">
+  <button id="geminiTab" aria-pressed="true" onclick="showManagement('gemini')">Gemini</button>
+  <button id="proxiesTab" aria-pressed="false" onclick="showManagement('proxies')">Proxies</button>
+</nav>
+<main id="geminiView">
   <section><div class="stats" id="stats"></div></section>
 
   <section>
@@ -80,6 +87,28 @@ export const ADMIN_PAGE = /* html */ `<!doctype html>
     </div>
   </section>
 </main>
+<main id="proxiesView" hidden>
+  <section>
+    <h2>Outbound proxy pool</h2>
+    <p class="muted" id="proxyMode"></p>
+    <div class="wrap"><table>
+      <thead><tr><th>Label</th><th>Endpoint</th><th>Priority</th><th>Status</th><th>Last used</th><th>Actions</th></tr></thead>
+      <tbody id="proxyRows"></tbody>
+    </table></div>
+    <h2 style="margin-top:18px">Add a proxy</h2>
+    <form class="row" id="proxyForm">
+      <input id="proxyLabel" aria-label="Proxy label" maxlength="100" placeholder="Label">
+      <input id="proxyUrl" aria-label="HTTP or HTTPS proxy URL" type="password" autocomplete="off" required placeholder="Proxy URL" style="flex:1; min-width:180px">
+      <input id="proxyPriority" aria-label="Proxy priority" type="number" value="0" required style="width:95px">
+      <button class="primary">Add proxy</button>
+    </form>
+    <div class="row" style="margin-top:12px">
+      <button id="webshareImport" onclick="importWebshare()">Import from Webshare</button>
+      <span class="muted" id="webshareHint"></span>
+    </div>
+    <p id="proxyMsg" role="status"></p>
+  </section>
+</main>
 </div>
 <script>
 const $ = (id) => document.getElementById(id);
@@ -93,9 +122,96 @@ async function api(path, opts = {}) {
   return res.json();
 }
 function saveToken() { token = $('tokenInput').value.trim().replace(/^ADMIN_TOKEN=/, '').replace(/^["']|["']$/g, ''); try { localStorage.setItem('gkr_admin', token); } catch {} start(); }
-function logout() { token = ''; try { localStorage.removeItem('gkr_admin'); } catch {} $('appRoot').hidden = true; $('login').hidden = false; }
+function logout() { token = ''; management = 'gemini'; $('geminiView').hidden = false; $('proxiesView').hidden = true; $('geminiTab').setAttribute('aria-pressed', 'true'); $('proxiesTab').setAttribute('aria-pressed', 'false'); try { localStorage.removeItem('gkr_admin'); } catch {} $('appRoot').hidden = true; $('login').hidden = false; }
+
+let management = 'gemini';
+let proxyEntries = [];
+
+function showManagement(view) {
+  management = view;
+  for (const name of ['gemini', 'proxies']) {
+    $(name + 'Tab').setAttribute('aria-pressed', String(name === view));
+    $(name + 'View').hidden = name !== view;
+  }
+  refresh().catch((error) => { if (view === 'proxies') $('proxyMsg').textContent = error.message; });
+}
+
+async function refreshProxies() {
+  const data = await api('/proxies');
+  if (!Array.isArray(data.proxies)) throw new Error('Could not load proxies. Check that the database schema is up to date.');
+  proxyEntries = data.proxies;
+  $('proxyMode').textContent = data.routingEnabled ? 'Gemini requests use the proxy pool.' : 'Gemini connects directly. Set USE_PROXY_POOL=true on the server to enable routing.';
+  $('webshareImport').disabled = !data.webshareConfigured || importing;
+  $('webshareHint').textContent = data.webshareConfigured ? '' : 'Set WEBSHARE_API_KEY on the server to enable importing.';
+  $('proxyRows').innerHTML = proxyEntries.map((p) => {
+    const status = !p.enabled ? 'disabled' : p.cooldownUntil > Date.now() ? 'cooling' : 'active';
+    const lastUsed = p.lastUsedAt ? new Date(p.lastUsedAt).toLocaleString() : '—';
+    return '<tr><td>' + esc(p.label || '—') + '</td><td class="mono">' + esc(p.origin) + '</td><td>' + p.priority +
+      '</td><td><span class="pill ' + status + '">' + status + '</span></td><td>' + esc(lastUsed) +
+      '</td><td><div class="row"><button onclick="editProxy(' + p.id + ')">Edit</button><button onclick="toggleProxy(' + p.id + ',' + !p.enabled + ')">' +
+      (p.enabled ? 'Disable' : 'Enable') + '</button><button onclick="deleteProxy(' + p.id + ')">Delete</button></div></td></tr>';
+  }).join('') || '<tr><td colspan="6">No proxies in the pool.</td></tr>';
+}
+
+async function proxyAction(path, method, body) {
+  const msg = $('proxyMsg');
+  msg.textContent = '';
+  try {
+    const result = await api(path, { method, body: body === undefined ? undefined : JSON.stringify(body) });
+    if (result.error) throw new Error(typeof result.error === 'string' ? result.error : 'Proxy action failed');
+    return result;
+  } catch (error) {
+    msg.textContent = error.message;
+  }
+}
+
+$('proxyForm').addEventListener('submit', async (event) => {
+  event.preventDefault();
+  const result = await proxyAction('/proxies', 'POST', {
+    url: $('proxyUrl').value.trim(),
+    label: $('proxyLabel').value.trim(),
+    priority: Number($('proxyPriority').value),
+  });
+  if (result) {
+    $('proxyForm').reset();
+    await refreshProxies();
+  }
+});
+
+async function editProxy(id) {
+  const proxy = proxyEntries.find((entry) => entry.id === id);
+  if (!proxy) return;
+  const label = prompt('Proxy label', proxy.label);
+  if (label === null) return;
+  const priority = prompt('Priority (higher is used first)', proxy.priority);
+  if (priority === null) return;
+  if (await proxyAction('/proxies/' + id, 'PATCH', { label, priority: Number(priority) })) await refreshProxies();
+}
+
+async function toggleProxy(id, enabled) {
+  if (await proxyAction('/proxies/' + id, 'PATCH', { enabled })) await refreshProxies();
+}
+
+async function deleteProxy(id) {
+  if (confirm('Delete proxy #' + id + '?') && await proxyAction('/proxies/' + id, 'DELETE')) await refreshProxies();
+}
+
+let importing = false;
+async function importWebshare() {
+  if (importing) return;
+  importing = true;
+  $('webshareImport').disabled = true;
+  try {
+    const result = await proxyAction('/proxies/import/webshare', 'POST');
+    if (result) $('proxyMsg').textContent = 'Imported ' + result.added + '. Already present: ' + result.alreadyPresent + '.';
+  } finally {
+    importing = false;
+    await refreshProxies();
+  }
+}
 
 async function refresh() {
+  if (management === 'proxies') return refreshProxies();
   const [keys, clients, usage] = await Promise.all([api('/keys'), api('/clients'), api('/usage')]);
   const counts = keys.reduce((a, k) => (a[k.status] = (a[k.status] || 0) + 1, a), {});
   const reqs = keys.reduce((a, k) => a + k.today.requests, 0), toks = keys.reduce((a, k) => a + k.today.tokens, 0);

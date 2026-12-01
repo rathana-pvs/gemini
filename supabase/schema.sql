@@ -72,3 +72,17 @@ alter table gkr_clients     enable row level security;
 alter table gkr_model_state enable row level security;
 alter table gkr_events      enable row level security;
 alter table gkr_usage       enable row level security;
+
+create table if not exists gkr_proxies (
+  id             bigserial primary key,
+  label          text    not null default '',
+  origin         text    not null,
+  url_enc        text    not null,
+  url_hash       text    not null unique,
+  enabled        boolean not null default true,
+  priority       integer not null default 0,
+  cooldown_until bigint  not null default 0,
+  last_used_at   bigint  not null default 0
+);
+
+alter table gkr_proxies enable row level security;

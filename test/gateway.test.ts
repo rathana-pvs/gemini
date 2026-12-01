@@ -1,7 +1,7 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect, type AddressInfo, type Socket } from 'node:net';
 import { createGateway } from '../src/gateway.js';
 import { pgliteDb } from '../src/pglite.js';
 import { SCHEMA } from '../src/schema.js';
@@ -99,7 +99,7 @@ before(async () => {
   // TEST_DATABASE_URL runs the suite against a real Postgres through postgres.js (the production driver).
   if (process.env.TEST_DATABASE_URL) {
     db = pgDb(process.env.TEST_DATABASE_URL);
-    await db.exec('drop table if exists gkr_keys, gkr_clients, gkr_model_state, gkr_events, gkr_usage');
+    await db.exec('drop table if exists gkr_keys, gkr_clients, gkr_model_state, gkr_events, gkr_usage, gkr_proxies');
   } else {
     db = await pgliteDb();
   }
@@ -266,4 +266,118 @@ test('client tokens can be shown again and regenerated', async () => {
   assert.equal((await call(c.token)).status, 401, 'old token is revoked');
   assert.equal((await call(fresh.token)).status, 200);
   assert.equal(((await (await admin(`/clients/${c.id}/token`)).json()) as any).token, fresh.token);
+});
+
+test('manages encrypted outbound proxies and fails over through an authenticated CONNECT tunnel', async () => {
+  const sockets = new Set<Socket>();
+  let failedConnections = 0;
+  let workingConnections = 0;
+  const broken = createServer().on('connect', (_req, socket) => {
+    failedConnections++;
+    socket.end('HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n');
+  });
+  const working = createServer().on('connect', (req, socket, head) => {
+    workingConnections++;
+    const expected = 'Basic ' + Buffer.from('tester:p@ss').toString('base64');
+    const port = (upstream.address() as AddressInfo).port;
+    if (req.headers['proxy-authorization'] !== expected || req.url !== '127.0.0.1:' + port) {
+      socket.end('HTTP/1.1 407 Proxy Authentication Required\r\nContent-Length: 0\r\n\r\n');
+      return;
+    }
+    const target = connect(port, '127.0.0.1', () => {
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) target.write(head);
+      target.pipe(socket).pipe(target);
+    });
+    sockets.add(target);
+    socket.on('error', () => target.destroy()).on('close', () => target.destroy());
+    target.on('error', () => socket.destroy()).on('close', () => socket.destroy());
+  });
+  for (const server of [broken, working]) {
+    server.on('connection', (socket) => sockets.add(socket));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  }
+
+  try {
+    const config = loadConfig({
+      MASTER_KEY: 'master-key-for-tests-123',
+      ADMIN_TOKEN: ADMIN,
+      UPSTREAM_BASE: 'http://127.0.0.1:' + (upstream.address() as AddressInfo).port,
+      USE_PROXY_POOL: 'true',
+      LOG_REQUESTS: 'false',
+    });
+    const app = createGateway(config, db).app;
+    const url = '/admin/api/proxies';
+    const headers = { authorization: 'Bearer ' + ADMIN, 'content-type': 'application/json' };
+    const request = () => app.request('/v1beta/models/proxy-test:generateContent', {
+      method: 'POST', headers: { 'x-goog-api-key': clientToken, 'content-type': 'application/json' },
+      body: '{}',
+    });
+    assert.equal((await app.request(url)).status, 401);
+    assert.equal((await request()).status, 503);
+
+    for (const [server, priority] of [[broken, 10], [working, 0]] as const) {
+      const proxyUrl = 'http://tester:p%40ss@127.0.0.1:' + (server.address() as AddressInfo).port;
+      const response = await app.request(url, {
+        method: 'POST', headers, body: JSON.stringify({ url: proxyUrl, priority }),
+      });
+      assert.equal(response.status, 201, await response.text());
+    }
+
+    const response = await request();
+    assert.equal(response.status, 200, await response.text());
+    assert.equal(failedConnections, 1);
+    assert.equal(workingConnections, 1);
+
+    const listing = await (await app.request(url, { headers })).text();
+    assert.doesNotMatch(listing, /tester|p%40ss|url_enc/);
+    const { proxies } = JSON.parse(listing);
+    assert.ok(proxies[0].cooldownUntil > Date.now());
+    assert.ok(proxies[1].lastUsedAt > 0);
+    assert.equal((await app.request(url + '/' + proxies[1].id, { method: 'DELETE', headers })).status, 200);
+    assert.equal((await request()).status, 503);
+    assert.equal(workingConnections, 1);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await Promise.all([broken, working].map((server) => new Promise<void>((resolve) => server.close(() => resolve()))));
+  }
+});
+
+test('imports Webshare direct proxies from each page without exporting credentials or duplicating entries', async () => {
+  const cfg = loadConfig({
+    MASTER_KEY: 'master-key-for-tests-123', ADMIN_TOKEN: ADMIN, WEBSHARE_API_KEY: 'webshare-test-key',
+  });
+  const app = createGateway(cfg, db).app;
+  const originalFetch = globalThis.fetch;
+  const pages: string[] = [];
+  globalThis.fetch = async (input, init) => {
+    const url = new URL(String(input));
+    assert.equal(url.origin, 'https://proxy.webshare.io');
+    assert.equal(url.pathname, '/api/v2/proxy/list/');
+    assert.equal(url.searchParams.get('mode'), 'direct');
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Token webshare-test-key');
+    const page = url.searchParams.get('page')!;
+    pages.push(page);
+    return Response.json({
+      next: page === '1' ? 'next-page' : null,
+      results: [{
+        proxy_address: '192.0.2.' + page, port: 8080, valid: true,
+        username: 'test-user', password: 'test/password', country_code: 'US',
+      }],
+    });
+  };
+  const headers = { authorization: 'Bearer ' + ADMIN };
+  const path = '/admin/api/proxies';
+  try {
+    assert.deepEqual(await (await app.request(path + '/import/webshare', { method: 'POST', headers })).json(),
+      { added: 2, alreadyPresent: 0 });
+    assert.deepEqual(await (await app.request(path + '/import/webshare', { method: 'POST', headers })).json(),
+      { added: 0, alreadyPresent: 2 });
+    assert.deepEqual(pages, ['1', '2', '1', '2']);
+    const listing = await (await app.request(path, { headers })).text();
+    assert.match(listing, /Webshare US/);
+    assert.doesNotMatch(listing, /test-user|test\/password|webshare-test-key/);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

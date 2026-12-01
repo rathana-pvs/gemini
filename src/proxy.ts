@@ -2,6 +2,7 @@ import type { Config } from './config.js';
 import type { Client } from './clients.js';
 import { classify, type ErrorKind } from './errors.js';
 import { type ApiKey, type KeyStore, type Reservation, normModel } from './store.js';
+import type { ProxyEndpoint, ProxyPool } from './proxyPool.js';
 import { sleep } from './time.js';
 
 export interface ProxyRequest {
@@ -77,6 +78,7 @@ export class Proxy {
   constructor(
     private readonly cfg: Config,
     private readonly store: KeyStore,
+    private readonly pool: ProxyPool,
   ) {}
 
   private log(msg: string): void {
@@ -91,6 +93,7 @@ export class Proxy {
     let waited = 0;
     let last: Failure | null = null;
     let overloaded = 0;
+    let proxyFailed = false;
     const what = req.model ?? req.path;
     const fallback = allowFallback && req.model ? this.cfg.fallbackModels[req.model] : undefined;
 
@@ -114,6 +117,8 @@ export class Proxy {
         break;
       }
 
+      const endpoint = this.cfg.useProxyPool ? await this.pool.select() : null;
+      if (this.cfg.useProxyPool && !endpoint) return gatewayError(503, 'UNAVAILABLE', 'No outbound proxy is available');
       const key = sel.key;
       tried.add(key.id);
       attempts++;
@@ -121,9 +126,17 @@ export class Proxy {
 
       let res: globalThis.Response;
       try {
-        res = await this.fetchUpstream(req, key);
+        res = await this.fetchUpstream(req, key, endpoint);
+        proxyFailed = false;
       } catch (err) {
         if (req.signal?.aborted) return gatewayError(499, 'CANCELLED', 'Client closed request');
+        if (endpoint) {
+          await this.pool.coolDown(endpoint.id);
+          tried.delete(key.id);
+          proxyFailed = true;
+          this.log(`Outbound proxy #${endpoint.id} failed, attempt ${attempts}`);
+          continue;
+        }
         const msg = err instanceof Error ? err.message : String(err);
         await Promise.all([
           this.store.markFailure(key),
@@ -175,6 +188,8 @@ export class Proxy {
       if (fallback && overloaded >= 2) break;
     }
 
+    if (proxyFailed) return gatewayError(503, 'UNAVAILABLE', 'Outbound proxy attempts failed');
+
     if (overloaded && fallback) {
       this.log(`${req.client.name} ${req.model} overloaded, falling back to ${fallback}`);
       const res = await this.handle(rewriteModel(req, normModel(fallback)), false);
@@ -201,7 +216,7 @@ export class Proxy {
     return Math.min(this.cfg.retryBackoffMs * 2 ** (attempt - 1), 4_000);
   }
 
-  private async fetchUpstream(req: ProxyRequest, key: ApiKey): Promise<globalThis.Response> {
+  private async fetchUpstream(req: ProxyRequest, key: ApiKey, endpoint: ProxyEndpoint | null): Promise<globalThis.Response> {
     const qs = req.query.toString();
     const url = `${this.cfg.upstreamBase}${req.path}${qs ? `?${qs}` : ''}`;
     const headers = new Headers(req.headers);
@@ -212,12 +227,13 @@ export class Proxy {
     const timer = setTimeout(() => timeout.abort(new Error('upstream timeout')), this.cfg.requestTimeoutMs);
     const signal = req.signal ? AbortSignal.any([timeout.signal, req.signal]) : timeout.signal;
     try {
-      return await fetch(url, {
+      const init: RequestInit = {
         method: req.method,
         headers,
         body: (req.body as BodyInit | null) ?? undefined,
         signal,
-      });
+      };
+      return await (endpoint ? this.pool.fetch(endpoint, url, init) : fetch(url, init));
     } finally {
       clearTimeout(timer); // only guards time-to-headers; streaming bodies may run long
     }

@@ -4,15 +4,18 @@ import { safeEqual } from './crypto.js';
 import { type KeyInput, type KeyStore, validLimits } from './store.js';
 import type { ClientRegistry } from './clients.js';
 import { pacificDay } from './time.js';
+import type { ProxyPool } from './proxyPool.js';
+import { proxyAdmin } from './proxyAdmin.js';
 import { ADMIN_PAGE } from './adminPage.js';
 
 interface Deps {
   cfg: Config;
   store: KeyStore;
   clients: ClientRegistry;
+  pool: ProxyPool;
 }
 
-export function adminRoutes({ cfg, store, clients }: Deps) {
+export function adminRoutes({ cfg, store, clients, pool }: Deps) {
   const r = new Hono();
 
   r.get('/', (c) => c.html(ADMIN_PAGE));
@@ -23,6 +26,8 @@ export function adminRoutes({ cfg, store, clients }: Deps) {
     if (!token || !safeEqual(token, cfg.adminToken)) return c.json({ error: 'unauthorized' }, 401);
     await next();
   });
+
+  r.route('/api/proxies', proxyAdmin(pool, { enabled: cfg.useProxyPool, webshareApiKey: cfg.webshareApiKey }));
 
   // ---- keys ---------------------------------------------------------------
   r.get('/api/keys', async (c) => c.json(await store.snapshot()));
@@ -57,18 +62,22 @@ export function adminRoutes({ cfg, store, clients }: Deps) {
     const k = await store.getKey(Number(c.req.param('id')));
     if (!k) return c.json({ error: 'not found' }, 404);
     try {
-      const res = await fetch(`${cfg.upstreamBase}/v1beta/models?pageSize=1`, {
+      const url = `${cfg.upstreamBase}/v1beta/models?pageSize=1`;
+      const init = {
         headers: { 'x-goog-api-key': k.apiKey },
         signal: AbortSignal.timeout(15_000),
-      });
+      };
+      const endpoint = cfg.useProxyPool ? await pool.select() : null;
+      if (cfg.useProxyPool && !endpoint) return c.json({ ok: false, error: 'No outbound proxy is available' }, 503);
+      const res = endpoint ? await pool.fetch(endpoint, url, init) : await fetch(url, init);
       const text = await res.text();
       if (res.ok) {
         await store.clearInvalid(k.id);
         return c.json({ ok: true, status: res.status });
       }
       return c.json({ ok: false, status: res.status, body: text.slice(0, 500) });
-    } catch (e) {
-      return c.json({ ok: false, error: e instanceof Error ? e.message : String(e) });
+    } catch {
+      return c.json({ ok: false, error: 'Could not reach Gemini' });
     }
   });
 

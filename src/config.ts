@@ -10,6 +10,8 @@ export interface Config {
   /** Local PGlite data directory used by `npm run dev` when DATABASE_URL is not set. */
   pgliteDir: string;
   upstreamBase: string;
+  useProxyPool: boolean;
+  webshareApiKey?: string;
   /** Max upstream calls per client request (across keys). */
   maxAttempts: number;
   /** How long a request may wait in total for a cooling key to free up before we answer 429. */
@@ -60,6 +62,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     databaseUrl: env.DATABASE_URL || null,
     pgliteDir: env.PGLITE_DIR || './data/pglite',
     upstreamBase: (env.UPSTREAM_BASE || 'https://generativelanguage.googleapis.com').replace(/\/+$/, ''),
+    useProxyPool: env.USE_PROXY_POOL === 'true',
+    webshareApiKey: env.WEBSHARE_API_KEY?.trim() || undefined,
     maxAttempts: int(env.MAX_ATTEMPTS, 4),
     queueMaxWaitMs: int(env.QUEUE_MAX_WAIT_MS, 3_000),
     defaultCooldownMs: int(env.DEFAULT_COOLDOWN_MS, 60_000),

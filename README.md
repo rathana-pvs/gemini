@@ -124,3 +124,24 @@ All admin API routes need `Authorization: Bearer $ADMIN_TOKEN`.
 - **Files API / cached content** belong to one project. A request that references an uploaded file only works on keys from that project. File uploads (`/upload/…`) are not proxied.
 - **Vercel's free plan** limits each request to 300s, and the plan is for non-commercial use. **Supabase's free plan** pauses a project after a week without activity.
 - Client revocations (disable, delete, new token) reach every instance within 10 seconds.
+
+## Outbound proxy pool
+
+Open **Admin → Proxies** to add HTTP(S) proxy URLs, set priorities, or disable and remove entries.
+For Basic authentication, use a URL such as `http://username:password@proxy.example.com:8080`
+with percent-encoded credentials. The full URL is encrypted with `MASTER_KEY`.
+The dashboard displays only the scheme, host and port.
+
+Set `USE_PROXY_POOL=true` to send Gemini calls through the pool. The gateway prefers higher
+priorities and rotates among equal-priority entries by least recent use. If a connection fails
+before response headers, that proxy cools down for 30 seconds and the gateway can try another.
+With routing enabled, an empty or unavailable pool returns HTTP 503.
+
+For Webshare, set `WEBSHARE_API_KEY` on the server, then select **Import from Webshare**.
+It imports valid direct endpoints from the default plan. Repeating the import skips identical
+URLs and leaves existing entries in place. Remove stale entries in the dashboard.
+For a Webshare backbone endpoint, add its URL manually.
+
+Existing Supabase deployments need the new table before using the Proxies tab. Apply the
+updated `supabase/schema.sql` or run `npm run db:setup` against the deployment database.
+Local development applies the schema on startup.

@@ -5,6 +5,7 @@ import { Vault } from './crypto.js';
 import { KeyStore, normModel } from './store.js';
 import { ClientRegistry } from './clients.js';
 import { Proxy, gatewayError } from './proxy.js';
+import { ProxyPool } from './proxyPool.js';
 import { adminRoutes } from './admin.js';
 
 /** Methods that consume generation quota and are counted per model. */
@@ -24,6 +25,8 @@ const DROP_REQUEST_HEADERS = [
   'content-length',
   'transfer-encoding',
   'authorization',
+  'proxy-authorization',
+  'proxy-connection',
   'x-goog-api-key',
   'accept-encoding',
   'cookie',
@@ -59,14 +62,15 @@ export function createGateway(cfg: Config, db: Db) {
   const vault = new Vault(cfg.masterKey);
   const store = new KeyStore(db, vault, cfg);
   const clients = new ClientRegistry(db, vault);
-  const proxy = new Proxy(cfg, store);
+  const pool = new ProxyPool(db, vault);
+  const proxy = new Proxy(cfg, store, pool);
 
   const app = new Hono();
 
   app.get('/', (c) => c.redirect('/admin'));
   app.get('/health', async (c) => c.json({ ok: true, ...(await store.counts()) }));
 
-  app.route('/admin', adminRoutes({ cfg, store, clients }));
+  app.route('/admin', adminRoutes({ cfg, store, clients, pool }));
 
   const gemini = async (c: Context) => {
     const url = new URL(c.req.url);
