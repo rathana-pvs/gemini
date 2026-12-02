@@ -323,7 +323,7 @@ export class KeyStore {
       }
       const rows = await this.db.query<{ id: unknown }>(
         `insert into gkr_keys (label, key_enc, key_hash, key_last4, project, tier, priority, limits, enabled, created_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)
+         values ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9, $10)
          on conflict (key_hash) do nothing returning id`,
         [
           it.label ?? '',
@@ -351,7 +351,7 @@ export class KeyStore {
          project  = case when $3::boolean then $4 else project end,
          tier     = coalesce($5, tier),
          priority = coalesce($6::int, priority),
-         limits   = coalesce($7::jsonb, limits),
+         limits   = coalesce($7::text::jsonb, limits),
          enabled  = coalesce($8::boolean, enabled),
          -- re-enabling clears an "invalid" mark and the breaker
          invalid_reason = case when $8::boolean is true then null else invalid_reason end,
@@ -466,12 +466,16 @@ export class KeyStore {
       this.db.query(
         `select ${group} as name, sum(u.requests) as requests, sum(u.tokens) as tokens, sum(u.errors) as errors
          from gkr_usage u left join gkr_clients c on c.id = u.client_id
+           left join gkr_devices d on d.client_id = u.client_id
+           left join gkr_users us on us.id = d.user_id
          where u.day = $1 group by ${group} order by sum(u.requests) desc`,
         [day],
       );
     const fix = (rows: any[]) =>
       rows.map((r) => ({ name: r.name, requests: n(r.requests), tokens: n(r.tokens), errors: n(r.errors) }));
-    const [byClient, byModel] = await Promise.all([q('c.name'), q('u.model')]);
-    return { day, byClient: fix(byClient), byModel: fix(byModel) };
+    // Legacy tokens (no user) are grouped under "(legacy tokens)"; deleted clients under "(deleted)".
+    const userName = `case when c.id is null then '(deleted)' else coalesce(us.name, '(legacy tokens)') end`;
+    const [byClient, byModel, byUser] = await Promise.all([q('c.name'), q('u.model'), q(userName)]);
+    return { day, byClient: fix(byClient), byModel: fix(byModel), byUser: fix(byUser) };
   }
 }

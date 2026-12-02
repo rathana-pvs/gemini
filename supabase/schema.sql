@@ -1,4 +1,3 @@
--- Generated from src/schema.ts. Paste into Supabase → SQL Editor, or run `npm run db:setup`.
 create table if not exists gkr_keys (
   id             bigserial primary key,
   label          text    not null default '',
@@ -72,7 +71,6 @@ alter table gkr_clients     enable row level security;
 alter table gkr_model_state enable row level security;
 alter table gkr_events      enable row level security;
 alter table gkr_usage       enable row level security;
-
 create table if not exists gkr_proxies (
   id             bigserial primary key,
   label          text    not null default '',
@@ -86,3 +84,142 @@ create table if not exists gkr_proxies (
 );
 
 alter table gkr_proxies enable row level security;
+
+create table if not exists gkr_webshare_accounts (
+  id        bigserial primary key,
+  label     text not null default '',
+  key_enc   text not null,
+  key_hash  text not null unique,
+  key_last4 text not null,
+  enabled   boolean not null default true
+);
+alter table gkr_webshare_accounts enable row level security;
+
+create table if not exists gkr_settings (
+  name  text primary key,
+  value jsonb not null
+);
+alter table gkr_settings enable row level security;
+
+-- Customers. Proxies and billing belong to a user; a user owns one or more devices.
+create table if not exists gkr_users (
+  id         bigserial primary key,
+  name       text    not null,
+  email      text,
+  enabled    boolean not null default true,
+  created_at bigint  not null
+);
+alter table gkr_users enable row level security;
+
+-- One anti_bot_browser install (a PC). Its gateway token is the linked gkr_clients row,
+-- so rate limits and usage keep working per client_id.
+create table if not exists gkr_devices (
+  id           bigserial primary key,
+  user_id      bigint not null references gkr_users (id) on delete cascade,
+  client_id    bigint not null unique references gkr_clients (id) on delete cascade,
+  pc_id        text   not null,
+  last_seen_at bigint not null default 0,
+  last_ip      text,
+  created_at   bigint not null,
+  unique (user_id, pc_id)
+);
+alter table gkr_devices enable row level security;
+
+-- One-time codes an admin gives a user to register a device.
+create table if not exists gkr_enrollments (
+  code_hash  text   primary key,
+  user_id    bigint not null references gkr_users (id) on delete cascade,
+  expires_at bigint not null,
+  used_at    bigint,
+  device_id  bigint,
+  created_at bigint not null
+);
+alter table gkr_enrollments enable row level security;
+
+-- Proxy leasing. A proxy is held by at most one user at a time (gkr_proxies.holder_user_id).
+alter table gkr_proxies add column if not exists country_code        text;
+-- After a release the proxy rests until this time before another user can lease it.
+alter table gkr_proxies add column if not exists lease_cooling_until bigint not null default 0;
+alter table gkr_proxies add column if not exists last_user_id        bigint;
+
+create table if not exists gkr_leases (
+  id          text   primary key,
+  proxy_id    bigint references gkr_proxies (id) on delete set null,
+  user_id     bigint not null references gkr_users (id) on delete cascade,
+  device_id   bigint references gkr_devices (id) on delete set null,
+  profile_id  text,
+  secret_hash text   not null,
+  secret_enc  text   not null,
+  state       text   not null default 'active',
+  started_at  bigint not null,
+  ended_at    bigint,
+  end_reason  text
+);
+-- One proxy per profile: a device's profile holds at most one active lease.
+create unique index if not exists gkr_leases_profile_active on gkr_leases (device_id, profile_id) where state = 'active';
+create index if not exists gkr_leases_user_idx on gkr_leases (user_id, state);
+alter table gkr_leases enable row level security;
+
+create table if not exists gkr_lease_events (
+  id       bigserial primary key,
+  lease_id text   not null references gkr_leases (id) on delete cascade,
+  at       bigint not null,
+  kind     text   not null,
+  detail   jsonb  not null default '{}'::jsonb
+);
+create index if not exists gkr_lease_events_lease_idx on gkr_lease_events (lease_id, at);
+alter table gkr_lease_events enable row level security;
+
+-- Proxy sources: one provider account or one batch of proxies. Every proxy belongs to one source.
+create table if not exists gkr_proxy_sources (
+  id                 bigserial primary key,
+  name               text    not null,
+  provider           text    not null default 'manual',   -- manual | webshare
+  protocol           text    not null default 'http',     -- http | socks5, for pasted proxies
+  -- How many profiles of the one holding user may share a proxy; null follows the global setting.
+  accounts_per_proxy integer,
+  key_enc            text,
+  key_hash           text unique,
+  key_last4          text,
+  enabled            boolean not null default true,
+  last_sync_at       bigint  not null default 0,
+  created_at         bigint  not null default 0
+);
+alter table gkr_proxy_sources enable row level security;
+
+-- Earlier Webshare accounts become Webshare sources.
+insert into gkr_proxy_sources (name, provider, protocol, key_enc, key_hash, key_last4, enabled, created_at)
+  select coalesce(nullif(label, ''), 'Webshare'), 'webshare', 'http', key_enc, key_hash, key_last4, enabled, 0
+  from gkr_webshare_accounts on conflict (key_hash) do nothing;
+
+alter table gkr_proxies add column if not exists source_id bigint;
+alter table gkr_proxies drop constraint if exists gkr_proxies_source_id_fkey;
+alter table gkr_proxies add constraint gkr_proxies_source_id_fkey foreign key (source_id) references gkr_proxy_sources (id) on delete cascade;
+-- The one user whose profiles hold this proxy, and how many of their profiles do.
+alter table gkr_proxies add column if not exists holder_user_id bigint;
+alter table gkr_proxies add column if not exists holder_count   integer not null default 0;
+-- Last health check: reachability, latency, speed, exit IP and location.
+alter table gkr_proxies add column if not exists health         jsonb;
+alter table gkr_proxies add column if not exists checked_at     bigint not null default 0;
+-- Set when the provider no longer lists this proxy.
+alter table gkr_proxies add column if not exists missing_since  bigint;
+
+-- Proxies saved before sources existed go into a "Manual" source.
+insert into gkr_proxy_sources (name, provider, protocol, created_at)
+  select 'Manual', 'manual', 'http', 0
+  where exists (select 1 from gkr_proxies where source_id is null)
+    and not exists (select 1 from gkr_proxy_sources where provider = 'manual' and name = 'Manual');
+update gkr_proxies set source_id = (select min(id) from gkr_proxy_sources where provider = 'manual' and name = 'Manual')
+  where source_id is null;
+
+-- Several profiles of one user may now share a proxy; holder_user_id keeps it to one user.
+drop index if exists gkr_leases_proxy_active;
+update gkr_proxies p set holder_user_id = x.user_id, holder_count = x.n
+  from (select proxy_id, min(user_id) as user_id, count(*) as n from gkr_leases where state = 'active' group by proxy_id) x
+  where x.proxy_id = p.id and p.holder_count = 0;
+
+-- Values the postgres.js driver once saved as JSON strings ("{...}") become real JSON again.
+update gkr_keys         set limits = (limits #>> '{}')::jsonb where jsonb_typeof(limits) = 'string';
+update gkr_settings     set value  = (value  #>> '{}')::jsonb where jsonb_typeof(value)  = 'string';
+update gkr_proxies      set health = (health #>> '{}')::jsonb where jsonb_typeof(health) = 'string';
+update gkr_lease_events set detail = (detail #>> '{}')::jsonb where jsonb_typeof(detail) = 'string';

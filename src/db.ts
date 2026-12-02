@@ -14,6 +14,10 @@ export interface Db {
 export function pgDb(url: string): Db {
   const sql = postgres(url, {
     prepare: false,
+    // Supabase transaction poolers can stall when queries are pipelined.
+    max_pipeline: 1,
+    query_timeout: 15,
+    queue_timeout: 15,
     max: 5,
     idle_timeout: 20,
     connect_timeout: 10,

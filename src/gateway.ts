@@ -7,6 +7,10 @@ import { ClientRegistry } from './clients.js';
 import { Proxy, gatewayError } from './proxy.js';
 import { ProxyPool } from './proxyPool.js';
 import { adminRoutes } from './admin.js';
+import { UserDirectory } from './users.js';
+import { LeaseStore } from './leases.js';
+import { ProxyChecker } from './proxyCheck.js';
+import { deviceApi, callerIp } from './deviceApi.js';
 
 /** Methods that consume generation quota and are counted per model. */
 const QUOTA_METHODS = new Set([
@@ -62,15 +66,19 @@ export function createGateway(cfg: Config, db: Db) {
   const vault = new Vault(cfg.masterKey);
   const store = new KeyStore(db, vault, cfg);
   const clients = new ClientRegistry(db, vault);
-  const pool = new ProxyPool(db, vault);
-  const proxy = new Proxy(cfg, store, pool);
+  const pool = new ProxyPool(db, vault, cfg.webshareApiKey);
+  const checker = new ProxyChecker((ids) => pool.urls(ids), (id, health) => pool.saveHealth(id, health));
+  const proxy = new Proxy(cfg, store);
+  const users = new UserDirectory(db, clients);
+  const leases = new LeaseStore(db, vault, cfg, () => pool.sources.accountsPerProxy());
 
   const app = new Hono();
 
   app.get('/', (c) => c.redirect('/admin'));
   app.get('/health', async (c) => c.json({ ok: true, ...(await store.counts()) }));
 
-  app.route('/admin', adminRoutes({ cfg, store, clients, pool }));
+  app.route('/api', deviceApi(users, clients, leases));
+  app.route('/admin', adminRoutes({ cfg, store, clients, pool, users, leases, checker }));
 
   const gemini = async (c: Context) => {
     const url = new URL(c.req.url);
@@ -82,6 +90,7 @@ export function createGateway(cfg: Config, db: Db) {
     const token = extractToken(c.req.raw.headers, url.searchParams);
     const client = token ? await clients.authenticate(token) : null;
     if (!client) return gatewayError(401, 'UNAUTHENTICATED', 'Missing or invalid gateway token');
+    if (client.deviceId) users.touch(client.deviceId, callerIp(c));
     const rl = await clients.allow(client);
     if (!rl.ok) return gatewayError(429, 'RESOURCE_EXHAUSTED', `Client rate limit (${client.rpm}/min) exceeded`, rl.retryAfterMs);
 
@@ -114,5 +123,5 @@ export function createGateway(cfg: Config, db: Db) {
     return gatewayError(500, 'INTERNAL', 'Gateway error');
   });
 
-  return { app, store, clients };
+  return { app, store, clients, users, leases, pool, checker };
 }

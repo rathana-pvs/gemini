@@ -23,6 +23,10 @@ export class Vault {
 export const sha256 = (s: string): string => createHash('sha256').update(s).digest('hex');
 
 export const newClientToken = (): string => 'gk-' + randomBytes(24).toString('base64url');
+export const newDeviceToken = (): string => 'dv-' + randomBytes(24).toString('base64url');
+export const newLeaseId = (): string => 'ls_' + randomBytes(12).toString('base64url').replace(/[-_]/g, 'x');
+export const newLeaseSecret = (): string => randomBytes(24).toString('base64url');
+export const newEnrollmentCode = (): string => 'en-' + randomBytes(16).toString('base64url');
 
 export function safeEqual(a: string, b: string): boolean {
   return timingSafeEqual(Buffer.from(sha256(a), 'hex'), Buffer.from(sha256(b), 'hex'));

@@ -10,6 +10,7 @@
   "scripts": {
     "setup": "node scripts/init-env.mjs",
     "dev": "tsx watch --env-file-if-exists=.env src/dev.ts",
+    "relay": "tsx --env-file-if-exists=.env src/relayMain.ts",
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "db:setup": "tsx --env-file-if-exists=.env scripts/db-setup.ts",
@@ -19,8 +20,7 @@
   "dependencies": {
     "@hono/node-server": "^2.1.11",
     "hono": "^4.13.23",
-    "postgres": "^4.2.0",
-    "undici": "^7.30.2"
+    "postgres": "^4.2.0"
   },
   "devDependencies": {
     "@electric-sql/pglite": "^0.6.1",

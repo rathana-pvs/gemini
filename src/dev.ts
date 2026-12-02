@@ -5,6 +5,8 @@ import type { Db } from './db.js';
 import { pgDb } from './db.js';
 import { SCHEMA } from './schema.js';
 import { createGateway } from './gateway.js';
+import { Vault } from './crypto.js';
+import { LeaseRelay } from './relay.js';
 
 const cfg = loadConfig();
 let db: Db;
@@ -26,8 +28,15 @@ const server = serve({ fetch: app.fetch, port: cfg.port, hostname: cfg.host }, (
   console.log(`  keys: ${keys}   admin: http://${info.address}:${info.port}/admin`);
 });
 
+const relay = cfg.relayListen ? new LeaseRelay(db, new Vault(cfg.masterKey), { log: (l) => console.log(l) }) : null;
+if (relay && cfg.relayListen) {
+  const at = await relay.listen(cfg.relayListen.port, cfg.relayListen.host);
+  console.log(`  lease relay (SOCKS5): ${at.address}:${at.port}`);
+}
+
 const shutdown = () => {
   console.log('Shutting down…');
+  relay?.close();
   server.close(() => {
     db.close().finally(() => process.exit(0));
   });
