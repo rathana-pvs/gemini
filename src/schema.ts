@@ -115,6 +115,8 @@ create table if not exists gkr_users (
   created_at bigint  not null
 );
 alter table gkr_users enable row level security;
+-- Most proxies a user may hold at once (pay as you go). Null means no limit.
+alter table gkr_users add column if not exists max_proxies integer;
 
 -- One anti_bot_browser install (a PC). Its gateway token is the linked gkr_clients row,
 -- so rate limits and usage keep working per client_id.
@@ -129,6 +131,9 @@ create table if not exists gkr_devices (
   unique (user_id, pc_id)
 );
 alter table gkr_devices enable row level security;
+-- The PC's latest report of its phones and accounts (see inventory.ts), and when it came.
+alter table gkr_devices add column if not exists inventory    jsonb;
+alter table gkr_devices add column if not exists inventory_at bigint not null default 0;
 
 -- One-time codes an admin gives a user to register a device.
 create table if not exists gkr_enrollments (

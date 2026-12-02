@@ -108,7 +108,9 @@ All admin API routes need `Authorization: Bearer $ADMIN_TOKEN`.
 | GET | `/admin/api/clients/:id/token` | show a client's token again |
 | POST | `/admin/api/clients/:id/regenerate` | issue a new token (the old one stops working) |
 | GET | `/admin/api/usage?day=YYYY-MM-DD` | usage by user, by client or device, and by model |
-| GET/POST/PATCH/DELETE | `/admin/api/users[/:id]` | manage users (`{name, email?, enabled?}`); deleting a user removes their devices |
+| GET/POST/PATCH/DELETE | `/admin/api/users[/:id]` | manage users (`{name, email?, enabled?, max_proxies?}`); deleting a user removes their devices |
+| POST | `/admin/api/users/:id/revoke-leases` | end every active lease of the user (`{note?}`); the user stays enabled |
+| GET | `/admin/api/billing?from=&to=&user_id=` | proxy time per user and per proxy between two epoch-ms times (at most 400 days) |
 | POST | `/admin/api/users/:id/enrollments` | one-time device enrollment code (`{hours?}`, default 24) |
 | GET/PATCH/DELETE | `/admin/api/devices[/:id]` | list (`?user_id=`), rename, disable (`{name?, enabled?, rpm?}`) or remove devices |
 
@@ -124,6 +126,8 @@ Each anti_bot_browser install is a **device** that belongs to a **user**. Usage 
    ```
    The answer contains a `dv-…` token. It's stored only as a hash and can't be shown again. Enrolling the same `pc_id` again under the same user keeps the device and replaces its token.
 3. The device uses that token like any gateway token (as `x-goog-api-key` or `Bearer`). `GET /api/me` returns its user and device.
+
+4. The client reports what the PC runs with `PUT /api/me/inventory`: `{phones: [{id, label, model?, android?, accounts, last_seen?, status?, busy?}], accounts: {browser, phone}, account_list?: [{id, name, phone, stage, reason, lease}], leases: {<lease id>: {browser, phones: {<phone id>: n}}}}`. `status` is the phone's ADB state (`online`, `offline`, `unauthorized`, `disconnected`); `stage` is the account's health (`new`, `warming_up`, `ready`, `resting`, `attention`, `on_hold`). anti_bot_browser reports only accounts that use a leased proxy from this server, and only the phones they run on; accounts on other proxies stay on the PC. It sends the report after connecting, leasing and syncing, and every 5 minutes. Phone and account ids are hashes made on the PC, never serials. Leases the user doesn't hold are dropped from the report. **Users & devices** shows the latest report as a tree (user → PC → phone) with phone status and each account's stage.
 
 Disabling a user disables all of their devices. Other serverless instances pick up revocations within 10 seconds.
 
@@ -182,6 +186,8 @@ Deleting a source deletes its proxies and ends their leases. A `WEBSHARE_API_KEY
 Rules:
 - A proxy belongs to at most one user, and a device profile holds at most one proxy. Claims lock the proxy row, so racing requests can't give a proxy to two users.
 - A released proxy rests for `LEASE_COOLING_HOURS` (default 24) before another user can lease it. The user who released it can take it back at once, and is offered proxies they held before first.
+- **Proxy limit.** A user's `max_proxies` caps how many proxies they hold at once (profiles sharing one proxy count once; empty means no limit, 0 blocks new leases). At the limit a lease request gets `409` with a message; racing requests never go past it. Lowering the limit ends no leases. Devices see `proxies: {held, max}` in `GET /api/me`.
+- **Proxy time** (for billing) runs from a lease's start to its end, cut to the period asked for. One user's leases on one proxy are merged first, so overlapping profiles are counted once. **Admin → Proxy provider → Proxy customers** lists every user's limit, proxies held and proxy time for this month and last month; **Open** shows one user's active leases, time by proxy and ended leases, and **Set limit** changes `max_proxies`. **Users & devices** is only for users, PCs, phones and accounts.
 - Disabling or deleting a proxy, revoking a lease, or deleting a user ends the affected leases. Every change is kept in the lease history (**Admin → Leases → History**).
 - A lease answer carries a SOCKS5 login for the relay (`RELAY_HOST`, `RELAY_PORT`; username = lease ID, password = lease secret). `LEASE_UPSTREAM_CREDENTIALS=true` also returns the upstream proxy URL, for testing only.
 

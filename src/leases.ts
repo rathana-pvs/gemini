@@ -4,6 +4,14 @@ import { newLeaseId, newLeaseSecret, sha256, type Vault } from './crypto.js';
 
 export type EndReason = 'released' | 'swapped' | 'revoked' | 'proxy_disabled' | 'proxy_removed' | 'source_removed' | 'user_removed';
 
+/** Proxy time one user held in a period, per proxy. Leases sharing a proxy are merged, so overlaps count once. */
+export interface ProxyHours {
+  user: { id: number; name: string };
+  ms: number;
+  leases: number;
+  proxies: { id: number | null; label: string | null; country_code: string | null; ms: number; leases: number }[];
+}
+
 export interface LeaseRequest {
   userId: number;
   deviceId: number;
@@ -18,10 +26,23 @@ export class LeaseError extends Error {
 }
 
 const ATTEMPTS = 5;
+
+/** A proxy's exit location from its last health check, or null when it was never located. */
+function location(r: any) {
+  const h = r.health && typeof r.health === 'object' ? r.health : null;
+  if (!h?.exit_ip && !h?.timezone) return null;
+  return {
+    exit_ip: h.exit_ip ?? null,
+    country_code: h.country_code ?? r.country_code ?? null,
+    city: h.city ?? null,
+    timezone: h.timezone ?? null,
+    checked_at: r.checked_at ? Number(r.checked_at) : null,
+  };
+}
 const isUniqueViolation = (e: unknown) => (e as { code?: string })?.code === '23505';
 
 const LEASE_COLUMNS = `l.id, l.proxy_id, l.user_id, l.device_id, l.profile_id, l.secret_enc, l.state,
-  l.started_at, l.ended_at, l.end_reason, p.country_code, p.label as proxy_label, p.url_enc`;
+  l.started_at, l.ended_at, l.end_reason, p.country_code, p.label as proxy_label, p.url_enc, p.health, p.checked_at`;
 
 /**
  * Proxy leases. A lease puts one device profile on a proxy. A proxy belongs to one user at a time
@@ -49,6 +70,8 @@ export class LeaseStore {
       started_at: Number(r.started_at),
       ended_at: r.ended_at == null ? null : Number(r.ended_at),
       end_reason: r.end_reason,
+      // Where the proxy exits, from the server's last check of it, so the device needn't look it up through the relay.
+      location: active ? location(r) : null,
       proxy: active && this.cfg.relayHost
         ? { type: 'socks5', host: this.cfg.relayHost, port: this.cfg.relayPort, username: r.id, password }
         : null,
@@ -83,17 +106,23 @@ export class LeaseStore {
   /**
    * Take a place on a proxy: first one this user already holds with room left, then one they held before,
    * then by priority. The chosen row is locked while its holder and count are set. Null when none qualifies.
+   * A user at their proxy limit (gkr_users.max_proxies) only gets places on proxies they already hold.
    */
   private async takeProxy(req: LeaseRequest, excludeProxyId: number | null): Promise<number | null> {
     const now = Date.now();
     const [row] = await this.db.query(
-      `with pick as (
+      `with cap as (
+         select u.max_proxies is null
+           or (select count(*) from gkr_proxies h where h.holder_user_id = u.id) < u.max_proxies as room
+         from gkr_users u where u.id = $1
+       ), pick as (
          select p.id from gkr_proxies p join gkr_proxy_sources s on s.id = p.source_id
          where p.enabled and s.enabled and p.missing_since is null
            and coalesce(p.health->>'grade', 'untested') not in ('dead', 'timeout')
            and ($2::text is null or upper(p.country_code) = upper($2::text))
            and ($3::bigint is null or p.id <> $3::bigint)
-           and ((p.holder_user_id is null and p.holder_count = 0 and (p.lease_cooling_until <= $4 or p.last_user_id = $1))
+           and ((p.holder_user_id is null and p.holder_count = 0 and (p.lease_cooling_until <= $4 or p.last_user_id = $1)
+                 and coalesce((select room from cap), false))
              or (p.holder_user_id = $1 and p.holder_count < coalesce(s.accounts_per_proxy, $5::int)))
          order by (p.holder_user_id is not distinct from $1::bigint) desc,
            exists (select 1 from gkr_leases h where h.proxy_id = p.id and h.user_id = $1) desc,
@@ -102,10 +131,45 @@ export class LeaseStore {
          for update of p skip locked
        )
        update gkr_proxies p set holder_user_id = $1, holder_count = p.holder_count + 1
-       from pick where p.id = pick.id returning p.id`,
+       from pick where p.id = pick.id returning p.id, p.holder_count`,
       [req.userId, req.country ?? null, excludeProxyId, now, await this.accountsPerProxy()],
     );
-    return row ? Number(row.id) : null;
+    if (!row) return null;
+    const proxyId = Number(row.id);
+    // A newly taken proxy: two requests at once may both have seen room under the limit. The one that
+    // finds the user over it puts the proxy back untouched (no rest), so the limit holds.
+    if (Number(row.holder_count) === 1) {
+      const limit = await this.proxyLimit(req.userId);
+      if (limit.max != null && limit.held > limit.max) {
+        await this.db.query(
+          `update gkr_proxies set holder_count = greatest(holder_count - 1, 0),
+             holder_user_id = case when holder_count - 1 <= 0 then null else holder_user_id end
+           where id = $1`,
+          [proxyId],
+        );
+        return null;
+      }
+    }
+    return proxyId;
+  }
+
+  /** How many proxies a user holds now, and the most they may hold (null: no limit). */
+  async proxyLimit(userId: number): Promise<{ held: number; max: number | null }> {
+    const [r] = await this.db.query(
+      `select u.max_proxies, (select count(*) from gkr_proxies h where h.holder_user_id = u.id) as held
+       from gkr_users u where u.id = $1`,
+      [userId],
+    );
+    return { held: Number(r?.held ?? 0), max: r?.max_proxies == null ? null : Number(r.max_proxies) };
+  }
+
+  /** The error for a lease that found no proxy: the user's limit when they are at it, else no free proxy. */
+  private async noProxy(userId: number, fallback: string): Promise<LeaseError> {
+    const { held, max } = await this.proxyLimit(userId);
+    if (max != null && held >= max) {
+      return new LeaseError(409, `You can hold ${max} ${max === 1 ? 'proxy' : 'proxies'} at a time and already hold ${held}. Return one, or ask the admin for a higher limit.`);
+    }
+    return new LeaseError(503, fallback);
   }
 
   /** Give back one place on a proxy. The last place leaving frees it, and it rests before another user can take it. */
@@ -160,7 +224,7 @@ export class LeaseStore {
     if (!id) {
       const raced = await this.activeForProfile(req.deviceId, req.profileId);
       if (raced) return { created: false, lease: this.view(raced) };
-      throw new LeaseError(503, req.country ? `No free proxy in ${req.country.toUpperCase()}` : 'No free proxy is available');
+      throw await this.noProxy(req.userId, req.country ? `No free proxy in ${req.country.toUpperCase()}` : 'No free proxy is available');
     }
     await this.event(id, 'leased', { device_id: req.deviceId, profile_id: req.profileId, country: req.country ?? null });
     return { created: true, lease: this.view(await this.row(id)) };
@@ -170,6 +234,13 @@ export class LeaseStore {
     const r = await this.row(id);
     if (!r || Number(r.user_id) !== userId) throw new LeaseError(404, 'Lease not found');
     return r;
+  }
+
+  /** Which of these lease ids belong to the user (active or ended). */
+  async heldBy(userId: number, ids: string[]): Promise<string[]> {
+    if (ids.length === 0) return [];
+    const rows = await this.db.query(`select id from gkr_leases where user_id = $1 and id = any(string_to_array($2, ','))`, [userId, ids.join(',')]);
+    return rows.map((r: any) => r.id as string);
   }
 
   async listForUser(userId: number) {
@@ -237,7 +308,10 @@ export class LeaseStore {
     // End first so the profile slot is free; the old proxy is excluded from the new pick.
     await this.end(id, 'released', 'swapped');
     const next = await this.claimWithRetry(req, r.proxy_id == null ? null : Number(r.proxy_id));
-    if (!next) throw new LeaseError(503, 'No other free proxy is available. The old proxy was released.');
+    if (!next) {
+      const error = await this.noProxy(userId, 'No other free proxy is available.');
+      throw new LeaseError(error.status, error.message + ' The old proxy was released.');
+    }
     await this.event(next, 'leased', { device_id: req.deviceId, profile_id: req.profileId, swapped_from: id });
     return this.view(await this.row(next));
   }
@@ -259,6 +333,13 @@ export class LeaseStore {
       [sourceId],
     );
     for (const r of rows) await this.end(r.id, 'revoked', 'source_removed');
+    return rows.length;
+  }
+
+  /** Admin: end every active lease of a user (for example when they stop paying). The user stays enabled. */
+  async revokeForUser(userId: number, note?: string) {
+    const rows = await this.db.query(`select id from gkr_leases where user_id = $1 and state = 'active'`, [userId]);
+    for (const r of rows) await this.end(r.id, 'revoked', 'revoked', note ? { note, all: true } : { all: true });
     return rows.length;
   }
 
@@ -293,6 +374,49 @@ export class LeaseStore {
       ended_at: r.ended_at == null ? null : Number(r.ended_at),
       end_reason: r.end_reason,
     }));
+  }
+
+  /**
+   * Proxy time per user between `from` and `to` (epoch ms), for billing. Each lease counts from its start to its
+   * end (or now), cut to the period; leases of one user on one proxy are merged first, so profiles sharing a
+   * proxy are billed once. A lease whose proxy was deleted counts on its own.
+   */
+  async proxyHours(filter: { from: number; to: number; userId?: number }): Promise<ProxyHours[]> {
+    const rows = await this.db.query(
+      `with iv as (
+         select l.user_id, l.proxy_id, coalesce(l.proxy_id::text, l.id) as k,
+           greatest(l.started_at, $1::bigint) as s, least(coalesce(l.ended_at, $3::bigint), $2::bigint) as e
+         from gkr_leases l
+         where l.started_at < $2::bigint and coalesce(l.ended_at, $3::bigint) > $1::bigint
+           and ($4::bigint is null or l.user_id = $4::bigint)
+       ), marked as (
+         select iv.*, case when s <= max(e) over (partition by user_id, k order by s, e
+           rows between unbounded preceding and 1 preceding) then 0 else 1 end as starts
+         from iv where e > s
+       ), grouped as (
+         select marked.*, sum(starts) over (partition by user_id, k order by s, e rows unbounded preceding) as g from marked
+       ), merged as (
+         select user_id, k, min(proxy_id) as proxy_id, max(e) - min(s) as ms, count(*) as leases
+         from grouped group by user_id, k, g
+       )
+       select m.user_id, u.name as user_name, m.proxy_id, p.label, p.country_code,
+         sum(m.ms) as ms, sum(m.leases) as leases
+       from merged m join gkr_users u on u.id = m.user_id left join gkr_proxies p on p.id = m.proxy_id
+       group by m.user_id, u.name, m.k, m.proxy_id, p.label, p.country_code
+       order by m.user_id, ms desc`,
+      [filter.from, filter.to, Math.min(Date.now(), filter.to), filter.userId ?? null],
+    );
+    const byUser = new Map<number, ProxyHours>();
+    for (const r of rows as any[]) {
+      const id = Number(r.user_id);
+      let u = byUser.get(id);
+      if (!u) byUser.set(id, (u = { user: { id, name: r.user_name }, ms: 0, leases: 0, proxies: [] }));
+      const ms = Number(r.ms), leases = Number(r.leases);
+      u.ms += ms;
+      u.leases += leases;
+      u.proxies.push({ id: r.proxy_id == null ? null : Number(r.proxy_id), label: r.label ?? null, country_code: r.country_code ?? null, ms, leases });
+    }
+    return [...byUser.values()].sort((a, b) => b.ms - a.ms);
   }
 
   async events(id: string) {

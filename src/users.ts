@@ -1,6 +1,7 @@
 import type { Db } from './db.js';
 import { newDeviceToken, newEnrollmentCode, sha256 } from './crypto.js';
 import type { ClientRegistry } from './clients.js';
+import type { Inventory } from './inventory.js';
 
 export const DEFAULT_ENROLLMENT_HOURS = 24;
 export const MAX_ENROLLMENT_HOURS = 24 * 30;
@@ -11,6 +12,8 @@ export interface UserPatch {
   name?: string;
   email?: string | null;
   enabled?: boolean;
+  /** Most proxies the user may hold at once; null removes the limit. */
+  maxProxies?: number | null;
 }
 
 const num = (v: unknown) => (v == null ? null : Number(v));
@@ -30,8 +33,12 @@ export class UserDirectory {
   // ---- users --------------------------------------------------------------
   async listUsers(day: string) {
     const rows = await this.db.query(
-      `select u.id, u.name, u.email, u.enabled, u.created_at,
+      `select u.id, u.name, u.email, u.enabled, u.created_at, u.max_proxies,
          (select count(*) from gkr_devices d where d.user_id = u.id) as devices,
+         (select coalesce(sum(jsonb_array_length(coalesce(d.inventory->'phones', '[]'::jsonb))), 0) from gkr_devices d where d.user_id = u.id) as phones,
+         (select coalesce(sum((d.inventory#>>'{accounts,browser}')::int + (d.inventory#>>'{accounts,phone}')::int), 0) from gkr_devices d where d.user_id = u.id and d.inventory is not null) as accounts,
+         (select count(*) from gkr_proxies h where h.holder_user_id = u.id) as proxies,
+         (select count(*) from gkr_leases l where l.user_id = u.id and l.state = 'active') as leases,
          coalesce((select sum(g.requests) from gkr_usage g join gkr_devices d on d.client_id = g.client_id
                    where d.user_id = u.id and g.day = $1), 0) as requests,
          coalesce((select sum(g.tokens) from gkr_usage g join gkr_devices d on d.client_id = g.client_id
@@ -46,6 +53,10 @@ export class UserDirectory {
       enabled: !!r.enabled,
       created_at: Number(r.created_at),
       devices: Number(r.devices),
+      phones: Number(r.phones),
+      accounts: Number(r.accounts),
+      proxies: { held: Number(r.proxies), max: num(r.max_proxies) },
+      leases: Number(r.leases),
       today: { requests: Number(r.requests), tokens: Number(r.tokens) },
     }));
   }
@@ -67,9 +78,11 @@ export class UserDirectory {
     const rows = await this.db.query(
       `update gkr_users set name = coalesce($2, name),
          email = case when $3::boolean then $4 else email end,
-         enabled = coalesce($5::boolean, enabled)
+         enabled = coalesce($5::boolean, enabled),
+         max_proxies = case when $6::boolean then $7::int else max_proxies end
        where id = $1 returning id`,
-      [id, patch.name ?? null, patch.email !== undefined, patch.email ?? null, patch.enabled ?? null],
+      [id, patch.name ?? null, patch.email !== undefined, patch.email ?? null, patch.enabled ?? null,
+        patch.maxProxies !== undefined, patch.maxProxies ?? null],
     );
     this.clients.invalidate();
     return rows.length > 0;
@@ -148,7 +161,7 @@ export class UserDirectory {
   async listDevices(day: string, userId?: number) {
     const rows = await this.db.query(
       `select d.id, d.user_id, u.name as user_name, d.pc_id, c.name, c.enabled, c.rpm,
-         d.last_seen_at, d.last_ip, d.created_at,
+         d.last_seen_at, d.last_ip, d.created_at, d.inventory, d.inventory_at,
          coalesce((select sum(g.requests) from gkr_usage g where g.client_id = d.client_id and g.day = $1), 0) as requests,
          coalesce((select sum(g.tokens) from gkr_usage g where g.client_id = d.client_id and g.day = $1), 0) as tokens
        from gkr_devices d join gkr_clients c on c.id = d.client_id join gkr_users u on u.id = d.user_id
@@ -168,7 +181,16 @@ export class UserDirectory {
       last_ip: r.last_ip,
       created_at: Number(r.created_at),
       today: { requests: Number(r.requests), tokens: Number(r.tokens) },
+      inventory: (r.inventory ?? null) as Inventory | null,
+      inventory_at: Number(r.inventory_at) || null,
     }));
+  }
+
+  /** Save the PC's latest report of its phones and accounts. */
+  async saveInventory(deviceId: number, inventory: Inventory): Promise<void> {
+    await this.db.query('update gkr_devices set inventory = $2::text::jsonb, inventory_at = $3 where id = $1', [
+      deviceId, JSON.stringify(inventory), Date.now(),
+    ]);
   }
 
   async updateDevice(id: number, patch: { name?: string; enabled?: boolean; rpm?: number | null }): Promise<boolean> {
@@ -194,7 +216,8 @@ export class UserDirectory {
   /** What a device sees about itself. */
   async me(deviceId: number) {
     const [r] = await this.db.query(
-      `select d.id, d.pc_id, c.name, c.rpm, u.id as user_id, u.name as user_name
+      `select d.id, d.pc_id, c.name, c.rpm, u.id as user_id, u.name as user_name, u.max_proxies,
+         (select count(*) from gkr_proxies h where h.holder_user_id = u.id) as proxies
        from gkr_devices d join gkr_clients c on c.id = d.client_id join gkr_users u on u.id = d.user_id
        where d.id = $1`,
       [deviceId],
@@ -203,6 +226,7 @@ export class UserDirectory {
     return {
       user: { id: Number(r.user_id), name: r.user_name },
       device: { id: Number(r.id), pc_id: r.pc_id, name: r.name, rpm: num(r.rpm) },
+      proxies: { held: Number(r.proxies), max: num(r.max_proxies) },
     };
   }
 

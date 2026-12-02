@@ -28,6 +28,29 @@ export const ADMIN_PAGE = String.raw`<!doctype html>
   .mono { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:12.5px }
   .muted { color:var(--muted) } .faint { color:var(--faint) } .small { font-size:12.5px }
   .nowrap { white-space:nowrap }
+  tr.tree-pc > td:first-child { padding-left:16px }
+  tr.tree-phone > td:first-child { padding-left:40px }
+  tr.tree-phone > td { padding-top:6px; padding-bottom:6px }
+  .tree-row.child2 { padding-left:32px }
+  .tree-row.child3 { padding-left:50px }
+  .tree-row.child3 .tree-label { padding-top:4px; padding-bottom:4px; font-size:12.5px }
+  .node-icon { flex:none; min-width:20px; height:18px; padding:0 3px; border-radius:5px; display:inline-grid; place-items:center; font-size:9.5px; font-weight:700; background:var(--sunk); color:var(--muted); border:1px solid var(--line) }
+  .node-icon.user { background:var(--accent-soft); color:var(--accent); border-color:transparent }
+  .dot { width:7px; height:7px; border-radius:50%; flex:none; background:var(--faint) }
+  .dot.on { background:#22a06b }
+  .dot.warn { background:#d9a400 }
+  .dot.bad { background:#e5484d }
+  .linkish { background:none; border:0; padding:0; color:var(--accent); cursor:pointer; font-size:12.5px }
+  .strip { display:flex; background:var(--panel); border:1px solid var(--line); border-radius:10px; overflow-x:auto }
+  .strip-cell { flex:1 1 0; min-width:96px; padding:8px 14px; border-left:1px solid var(--line) }
+  .strip-cell:first-child { border-left:0 }
+  .strip-label { font-size:11px; color:var(--muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  .strip-value { font-size:16px; font-weight:600; line-height:1.35; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-variant-numeric:tabular-nums }
+  .strip-hint { font-size:11px; color:var(--faint); white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+  .panel-head { display:flex; align-items:flex-start; justify-content:space-between; gap:12px }
+  .kind { display:inline-block; min-width:42px; margin-right:6px; font-size:10.5px; font-weight:600; letter-spacing:.03em; text-transform:uppercase; color:var(--faint) }
+  tr.phone-row > td { padding-top:5px; padding-bottom:5px; background:var(--sunk) }
+  tr.px-row > td { white-space:nowrap; padding-top:6px; padding-bottom:6px }
 
   /* shell */
   .shell { display:grid; grid-template-columns:232px 1fr; min-height:100vh }
@@ -81,7 +104,7 @@ export const ADMIN_PAGE = String.raw`<!doctype html>
   .px-layout { display:grid; grid-template-columns:250px minmax(0, 1fr); gap:20px; align-items:start }
   .px-main { display:grid; gap:14px; min-width:0 }
   .px-title { font-size:17px; margin:0 }
-  .tree { padding:10px 8px; position:sticky; top:90px }
+  .tree { padding:10px 8px; position:sticky; top:90px; height:auto; max-height:calc(100vh - 110px); overflow-y:auto; overscroll-behavior:contain; border-right:1px solid var(--line) }
   .tree-head { display:flex; align-items:center; justify-content:space-between; padding:2px 8px 8px; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--faint) }
   .tree-row { display:flex; align-items:center; gap:2px; border-radius:7px }
   .tree-row:hover { background:var(--sunk) }
@@ -109,7 +132,7 @@ export const ADMIN_PAGE = String.raw`<!doctype html>
   .group-row td { background:var(--sunk); padding-top:8px; padding-bottom:8px }
   .group-toggle { background:none; border:0; cursor:pointer; display:inline-flex; align-items:center; gap:8px; padding:0 }
   .bulk-bar { display:flex; gap:8px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--line); background:var(--accent-soft) }
-  @media (max-width: 1100px) { .px-layout { grid-template-columns:1fr } .tree { position:static } }
+  @media (max-width: 1100px) { .px-layout { grid-template-columns:1fr } .tree { position:static; max-height:none } }
 
   /* stats */
   .stats { display:grid; grid-template-columns:repeat(auto-fill, minmax(180px, 1fr)); gap:14px }
@@ -124,7 +147,7 @@ export const ADMIN_PAGE = String.raw`<!doctype html>
   input, select, textarea { background:var(--panel); border:1px solid var(--line-strong); border-radius:7px; padding:7px 10px; min-width:0 }
   input:focus, select:focus, textarea:focus { outline:2px solid var(--accent); outline-offset:-1px; border-color:transparent }
   textarea { width:100%; min-height:96px; resize:vertical }
-  .btn { display:inline-flex; align-items:center; gap:6px; background:var(--panel); border:1px solid var(--line-strong); border-radius:7px; padding:6px 12px; cursor:pointer; white-space:nowrap; font-weight:500 }
+  .btn { display:inline-flex; align-items:center; gap:6px; background:var(--panel); border:1px solid var(--line-strong); border-radius:7px; padding:6px 12px; cursor:pointer; white-space:nowrap; font-weight:500; color:inherit; text-decoration:none }
   .btn:hover { background:var(--sunk) }
   .btn:focus-visible { outline:2px solid var(--accent); outline-offset:1px }
   .btn.primary { background:var(--accent); border-color:var(--accent); color:var(--accent-fg) }
@@ -239,6 +262,26 @@ const dur = (ms) => {
   return h < 48 ? h + ' h' : Math.round(h / 24) + ' days';
 };
 const date = (t) => t ? new Date(t).toLocaleString() : '—';
+const hrs = (ms) => ms < 3600000 ? Math.round(ms / 60000) + ' min' : Number((ms / 3600000).toFixed(1)).toLocaleString() + ' h';
+/** Start of a calendar month in this browser's time zone: 0 is this month, -1 last month, 1 next month. */
+const monthStart = (offset) => { const d = new Date(); return new Date(d.getFullYear(), d.getMonth() + offset, 1).getTime(); };
+const monthName = (offset) => new Date(monthStart(offset)).toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
+const plural = (n, one, many) => fmt(n) + ' ' + (n === 1 ? one : many || one + 's');
+/** Who on the user's PCs uses a lease, from the PCs' reports. */
+function leaseUse(devices, leaseId) {
+  for (const d of devices) {
+    const use = d.inventory && d.inventory.leases[leaseId];
+    if (!use) continue;
+    const parts = Object.entries(use.phones).map(([id, n]) => {
+      const phone = d.inventory.phones.find((x) => x.id === id);
+      return esc(phone ? phone.label : 'phone') + ' · ' + plural(n, 'account');
+    });
+    if (use.browser) parts.push('Browser · ' + plural(use.browser, 'account'));
+    return parts.length ? parts.join('<span class="sub"></span>') : '<span class="faint">not in use</span>';
+  }
+  return '<span class="faint">—</span>';
+}
+const limitText = (p) => p.held + ' / ' + (p.max == null ? 'no limit' : p.max);
 const pill = (kind, text) => '<span class="pill ' + kind + '">' + esc(text) + '</span>';
 const cc = (code) => code ? '<span class="cc">' + esc(code) + '</span>' : '<span class="faint">—</span>';
 const emptyRow = (cols, text) => '<tr><td colspan="' + cols + '"><div class="empty">' + text + '</div></td></tr>';
@@ -335,21 +378,24 @@ async function run(action, done) {
 // ---- state & routing ---------------------------------------------------------
 const PAGES = [
   { id: 'overview', label: 'Overview', group: '' },
+  // Users and their devices use both the AI gateway and the proxies, so they come first.
+  { id: 'users', label: 'Users & devices', group: 'Customers' },
   { id: 'keys', label: 'Gemini keys', group: 'AI gateway' },
   { id: 'usage', label: 'Usage', group: 'AI gateway' },
   { id: 'tokens', label: 'Legacy tokens', group: 'AI gateway' },
-  { id: 'users', label: 'Users & devices', group: 'Customers' },
   { id: 'proxies', label: 'Proxies', group: 'Proxy provider' },
   { id: 'leases', label: 'Leases', group: 'Proxy provider' },
+  { id: 'proxyusers', label: 'Proxy customers', group: 'Proxy provider' },
 ];
-const state = { counts: {}, proxyFilter: 'all', proxySearch: '', leaseTab: 'active', leaseUser: '', deviceUser: '', usageDay: '' };
-const current = () => { const id = location.hash.slice(1); return PAGES.some((p) => p.id === id) ? id : 'overview'; };
+const state = { counts: {}, proxyFilter: 'all', proxySearch: '', leaseTab: 'active', leaseUser: '', deviceUser: '', userSearch: '', usageDay: '' };
+const current = () => { const id = location.hash.slice(1); return /^proxyuser\/\d+$/.test(id) ? 'user' : PAGES.some((p) => p.id === id) ? id : 'overview'; };
+const navId = () => current() === 'user' ? 'proxyusers' : current();
 function renderNav() {
   let html = '', group = null;
   for (const p of PAGES) {
     if (p.group !== group) { group = p.group; if (group) html += '<div class="nav-label">' + esc(group) + '</div>'; }
     const n = state.counts[p.id];
-    html += '<a href="#' + p.id + '"' + (p.id === current() ? ' aria-current="page"' : '') + '><span>' + esc(p.label) + '</span>' +
+    html += '<a href="#' + p.id + '"' + (p.id === navId() ? ' aria-current="page"' : '') + '><span>' + esc(p.label) + '</span>' +
       (n === undefined ? '' : '<span class="count">' + esc(n) + '</span>') + '</a>';
   }
   $('nav').innerHTML = html;
@@ -382,7 +428,8 @@ const btn = (label, onclick, cls) => '<button class="btn sm' + (cls ? ' ' + cls 
 
 // ---- data helpers -------------------------------------------------------------
 const keyStatus = { active: ['ok', 'active'], cooling: ['warn', 'cooling'], exhausted: ['warn', 'daily quota used'], breaker_open: ['warn', 'breaker open'], invalid: ['bad', 'invalid'], disabled: ['plain', 'paused'] };
-const online = (d) => d.enabled && Date.now() - d.last_seen_at < 5 * 60000;
+// PCs report every 5 minutes; online allows for one late report.
+const online = (d) => d.enabled && Date.now() - d.last_seen_at < 11 * 60000;
 
 // ---- pages ---------------------------------------------------------------------
 const pages = {};
@@ -514,29 +561,211 @@ const toggleToken = (id, enabled) => run(() => api('/clients/' + id, { method: '
 const deleteToken = (id) => confirmAction('Delete this token?', 'Apps using it stop working.', 'Delete token', () => api('/clients/' + id, { method: 'DELETE' }));
 
 let userCache = [], deviceCache = [];
+// Users page: a sidebar tree (all users → user → PC → phone) and the selected item on the right.
+let uExpanded = new Set();
+Object.assign(state, { uSel: { kind: 'all' } });
+const phoneKey = (deviceId, phoneId) => deviceId + ':' + phoneId;
+function uGo(sel) {
+  state.uSel = sel;
+  if (sel.userId) uExpanded.add('u' + sel.userId);
+  if (sel.kind === 'phone' || sel.kind === 'account') uExpanded.add('d' + sel.deviceId);
+  if (sel.group) uExpanded.add(sel.group);
+  render();
+}
+const STAGE_DOT = { attention: 'bad', resting: 'warn', on_hold: 'warn', ready: 'on' };
+const STAGE_ORDER = { attention: 0, on_hold: 1, resting: 2, new: 3, warming_up: 4, ready: 5 };
+const byStage = (list) => list.slice().sort((a, b) => (STAGE_ORDER[a.stage] ?? 9) - (STAGE_ORDER[b.stage] ?? 9) || String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
+/** Tree rows for accounts under a phone or the Browser group. */
+function accountNodes(list, userId, deviceId, group) {
+  const sel = state.uSel;
+  return byStage(list).map((a) => treeItem(a.name, '', sel.kind === 'account' && sel.accountId === a.id && sel.deviceId === deviceId,
+    'uGo({ kind: "account", userId: ' + userId + ', deviceId: ' + deviceId + ', accountId: "' + a.id + '", group: "' + group + '" })',
+    { depth: 3, icon: '<span class="dot ' + (STAGE_DOT[a.stage] || 'off') + '" title="' + esc(a.stage ? STAGES[a.stage][1] : 'unknown') + '"></span>' })).join('');
+}
+function uToggle(key) { uExpanded.has(key) ? uExpanded.delete(key) : uExpanded.add(key); render(); }
+const deviceStatus = (d) => !d.enabled ? pill('plain', 'disabled') : online(d) ? pill('ok', 'online') : pill('plain', 'offline');
+const phonesOf = (d) => d.inventory ? d.inventory.phones : [];
+const accountsOf = (d) => d.inventory && d.inventory.account_list || [];
+const STAGES = { new: ['plain', 'new'], warming_up: ['info', 'warming up'], ready: ['ok', 'ready'], resting: ['warn', 'resting'], attention: ['bad', 'needs attention'], on_hold: ['plain', 'on hold'] };
+const stagePill = (stage) => stage ? pill(...(STAGES[stage] || ['plain', stage])) : '<span class="faint">—</span>';
+const PHONE_STATUS = { online: ['ok', 'connected'], offline: ['warn', 'offline'], unauthorized: ['warn', 'not authorized'], disconnected: ['plain', 'unplugged'] };
+const phoneStatus = (ph) => ph.status ? pill(...PHONE_STATUS[ph.status]) + (ph.busy && ph.status === 'online' ? ' ' + pill('info', 'busy') : '') : '<span class="faint">—</span>';
+/** "11 need attention · 2 resting" for a set of accounts; empty when all are fine. */
+function stageSummary(accounts) {
+  const n = (st) => accounts.filter((a) => a.stage === st).length;
+  return [[n('attention'), 'need attention', 'bad-text'], [n('on_hold'), 'on hold', ''], [n('resting'), 'resting', 'warn-text']]
+    .filter(([c]) => c).map(([c, l, cls]) => '<span class="' + cls + '">' + fmt(c) + ' ' + l + '</span>').join(' · ');
+}
+Object.assign(state, { acctStage: '' });
+/** Accounts with their health stage; the where flag adds the Runs on column. */
+function accountsTable(accounts, phones, where) {
+  const filter = state.acctStage;
+  const shown = filter ? accounts.filter((a) => a.stage === filter) : accounts;
+  const order = { attention: 0, on_hold: 1, resting: 2, new: 3, warming_up: 4, ready: 5 };
+  shown.sort((a, b) => (order[a.stage] ?? 9) - (order[b.stage] ?? 9) || String(a.name).localeCompare(String(b.name), undefined, { numeric: true }));
+  const rows = shown.map((a) => {
+    const ph = a.phone && phones.find((p) => p.id === a.phone);
+    return '<tr><td><b>' + esc(a.name) + '</b></td>' + (where ? '<td>' + (a.phone ? esc(ph ? ph.label : 'phone') : 'Browser') + '</td>' : '') +
+      '<td>' + stagePill(a.stage) + (a.reason ? '<span class="sub">' + esc(a.reason) + '</span>' : '') + '</td>' +
+      '<td>' + (a.lease ? '<button class="linkish mono" onclick="openLease(&quot;' + esc(a.lease) + '&quot;)">' + esc(a.lease) + '</button>' : '<span class="faint nowrap">own proxy</span>') + '</td></tr>';
+  }).join('');
+  const counts = Object.keys(STAGES).map((st) => [st, accounts.filter((a) => a.stage === st).length]).filter(([, c]) => c);
+  const seg = accounts.length ? '<div class="seg">' + [['', 'All', accounts.length], ...counts.map(([st, c]) => [st, STAGES[st][1], c])]
+    .map(([st, l, c]) => '<button aria-pressed="' + (filter === st) + '" onclick="state.acctStage=&quot;' + st + '&quot;; render()">' + esc(l) + ' ' + c + '</button>').join('') + '</div>' : '';
+  return card('Accounts', 'Accounts using this server’s proxies, with the health stage the PC worked out from each account’s history.', seg,
+    table(['Account', ...(where ? ['Runs on'] : []), 'Stage', 'Proxy'], rows || emptyRow(where ? 4 : 3, accounts.length ? 'No accounts in this stage.' : 'No accounts on this server’s proxies here. (Older apps send no account details; they come with the next report from an updated app.)')));
+}
+/** A compact one-row strip of figures: label, value and a short hint (shown on hover when it doesn't fit). */
+const statCards = (stats) => '<div class="strip">' + stats.map(([l, v, h]) => '<div class="strip-cell"' + tip(String(h || '').replace(/<[^>]*>/g, '')) + '><div class="strip-label">' + l + '</div>' +
+  '<div class="strip-value">' + v + '</div>' + (h ? '<div class="strip-hint">' + h + '</div>' : '') + '</div>').join('') + '</div>';
+const icon = (kind) => '<span class="node-icon ' + kind + '" aria-hidden="true">' + ({ user: 'U', pc: 'PC', phone: 'P', browser: 'B' })[kind] + '</span>';
+
+function usersTree(users, devices) {
+  const sel = state.uSel;
+  let html = '<div class="tree-head"><span>Users</span><button class="btn ghost sm" title="New user" aria-label="New user" onclick="addUser()">+</button></div>';
+  html += treeItem('All users', users.length, sel.kind === 'all', "uGo({ kind: 'all' })");
+  for (const u of users) {
+    const pcs = devices.filter((d) => d.user_id === u.id);
+    const open = uExpanded.has('u' + u.id);
+    html += treeItem(u.name + (u.enabled ? '' : ' (off)'), pcs.length + u.phones, sel.kind === 'user' && sel.userId === u.id, 'uGo({ kind: "user", userId: ' + u.id + ' })',
+      { toggle: pcs.length ? "uToggle('u" + u.id + "')" : undefined, open, icon: icon('user') });
+    if (!open) continue;
+    for (const d of pcs) {
+      const phones = phonesOf(d), dOpen = uExpanded.has('d' + d.id);
+      html += treeItem(d.name, phones.length, sel.kind === 'pc' && sel.deviceId === d.id, 'uGo({ kind: "pc", userId: ' + u.id + ', deviceId: ' + d.id + ' })',
+        { child: true, toggle: phones.length || (d.inventory && d.inventory.accounts.browser) ? "uToggle('d" + d.id + "')" : undefined, open: dOpen, icon: icon('pc') + '<span class="dot ' + (online(d) ? 'on' : 'off') + '"></span>' });
+      if (!dOpen) continue;
+      const accounts = accountsOf(d);
+      for (const ph of phones) {
+        const key = 'p' + phoneKey(d.id, ph.id), mine = accounts.filter((a) => a.phone === ph.id), pOpen = uExpanded.has(key);
+        html += treeItem(ph.label, ph.accounts, sel.kind === 'phone' && sel.phoneId === phoneKey(d.id, ph.id),
+          'uGo({ kind: "phone", userId: ' + u.id + ', deviceId: ' + d.id + ', phoneId: "' + phoneKey(d.id, ph.id) + '" })',
+          { depth: 2, toggle: mine.length ? "uToggle('" + key + "')" : undefined, open: pOpen,
+            icon: icon('phone') + '<span class="dot ' + (ph.status === 'online' ? 'on' : ph.status === 'offline' || ph.status === 'unauthorized' ? 'warn' : 'off') + '"></span>' });
+        if (pOpen) html += accountNodes(mine, u.id, d.id, key);
+      }
+      const web = accounts.filter((a) => !a.phone), bKey = 'b' + d.id, bOpen = uExpanded.has(bKey);
+      if (d.inventory && d.inventory.accounts.browser) {
+        html += treeItem('Browser accounts', d.inventory.accounts.browser, sel.kind === 'browser' && sel.deviceId === d.id,
+          'uGo({ kind: "browser", userId: ' + u.id + ', deviceId: ' + d.id + ' })',
+          { depth: 2, toggle: web.length ? "uToggle('" + bKey + "')" : undefined, open: bOpen, icon: icon('browser') });
+        if (bOpen) html += accountNodes(web, u.id, d.id, bKey);
+      }
+    }
+  }
+  return html + '<p class="tree-note">PCs report every 5 minutes, only accounts using this server’s proxies and the phones they run on. Account dots: red needs attention, yellow resting or on hold, green ready.</p>';
+}
+
+/** One table of a user's PCs, each followed by its phones. */
+function devicesTable(pcs, withUser) {
+  const rows = pcs.map((d) => {
+    const inv = d.inventory;
+    const pcRow = '<tr class="tree-pc"><td><span class="kind">PC</span><a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;pc&quot;, userId: ' + d.user_id + ', deviceId: ' + d.id + ' })"><b>' + esc(d.name) + '</b></a>' +
+        (withUser ? '<span class="sub">' + esc(d.user_name) + '</span>' : '') + '</td>' +
+      '<td>' + deviceStatus(d) + '</td><td>' + esc(ago(d.last_seen_at)) + '</td>' +
+      '<td>' + (inv ? plural(inv.phones.length, 'phone') + ' · ' + plural(inv.accounts.browser + inv.accounts.phone, 'account') + (stageSummary(accountsOf(d)) ? '<span class="sub">' + stageSummary(accountsOf(d)) + '</span>' : '') : '<span class="faint">no report yet</span>') + '</td>' +
+      '<td class="num">' + fmt(d.today.requests) + '</td>' +
+      '<td>' + acts([btn('Edit', 'editDevice(' + d.id + ')')], [[d.enabled ? 'Disable' : 'Enable', 'toggleDevice(' + d.id + ',' + !d.enabled + ')'], null, ['Remove', 'removeDevice(' + d.id + ')', 'danger']]) + '</td></tr>';
+    return pcRow + phonesOf(d).map((ph) => '<tr class="tree-phone"><td><span class="kind">Phone</span><a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;phone&quot;, userId: ' + d.user_id + ', deviceId: ' + d.id + ', phoneId: &quot;' + phoneKey(d.id, ph.id) + '&quot; })">' + esc(ph.label) + '</a></td>' +
+      '<td>' + phoneStatus(ph) + '</td><td>' + esc(ago(ph.last_seen)) + '</td><td>' + plural(ph.accounts, 'account') + (stageSummary(accountsOf(d).filter((a) => a.phone === ph.id)) ? '<span class="sub">' + stageSummary(accountsOf(d).filter((a) => a.phone === ph.id)) + '</span>' : '') + '</td><td></td><td></td></tr>').join('');
+  }).join('');
+  return table(['Device', 'Status', 'Last seen', 'Phones & accounts', ['Requests today', 'num'], ''], rows || emptyRow(6, 'No devices yet. Choose Add device.'));
+}
+
+const userActions = (u) => acts(u.enabled ? [btn('Add device', 'enroll(' + u.id + ')')] : [], [['Edit', 'editUser(' + u.id + ')'],
+  ['Proxies and billing', "location.hash='proxyuser/" + u.id + "'"], [u.enabled ? 'Disable' : 'Enable', 'toggleUser(' + u.id + ',' + !u.enabled + ')'], null, ['Delete', 'deleteUser(' + u.id + ')', 'danger']]);
+
 pages.users = async () => {
   const [users, devices] = await Promise.all([api('/users'), api('/devices')]);
   userCache = users; deviceCache = devices;
   state.counts.users = users.length;
   $('topActions').innerHTML = '<button class="btn primary" onclick="addUser()">New user</button>';
-  const shown = state.deviceUser ? devices.filter((d) => String(d.user_id) === state.deviceUser) : devices;
-  const userRows = users.map((u) => '<tr><td><b>' + esc(u.name) + '</b><span class="sub">' + esc(u.email || 'no email') + '</span></td>' +
-    '<td>' + (u.enabled ? pill('ok', 'active') : pill('plain', 'disabled')) + '</td>' +
-    '<td class="num">' + u.devices + '</td><td class="num">' + fmt(u.today.requests) + '<span class="sub">' + fmt(u.today.tokens) + ' tok</span></td>' +
-    '<td>' + acts(u.enabled ? [btn('Add device', 'enroll(' + u.id + ')')] : [], [['View leases', "state.leaseUser='" + u.id + "'; location.hash='leases'"],
-      ['Edit', 'editUser(' + u.id + ')'], [u.enabled ? 'Disable' : 'Enable', 'toggleUser(' + u.id + ',' + !u.enabled + ')'], null, ['Delete', 'deleteUser(' + u.id + ')', 'danger']]) + '</td></tr>').join('');
-  const deviceRows = shown.map((d) => '<tr><td class="who"><b>' + esc(d.name) + '</b><span class="sub mono">' + esc(d.pc_id) + '</span></td><td>' + esc(d.user_name) + '</td>' +
-    '<td>' + (!d.enabled ? pill('plain', 'disabled') : online(d) ? pill('ok', 'online') : pill('plain', 'offline')) + '</td>' +
-    '<td>' + esc(ago(d.last_seen_at)) + (d.last_ip ? '<span class="sub mono">' + esc(d.last_ip) + '</span>' : '') + '</td>' +
-    '<td class="num">' + fmt(d.today.requests) + '<span class="sub">' + fmt(d.today.tokens) + ' tok</span></td>' +
-    '<td>' + acts([btn('Edit', 'editDevice(' + d.id + ')')], [[d.enabled ? 'Disable' : 'Enable', 'toggleDevice(' + d.id + ',' + !d.enabled + ')'], null, ['Remove', 'removeDevice(' + d.id + ')', 'danger']]) + '</td></tr>').join('');
-  const filter = '<select aria-label="Filter devices by user" onchange="state.deviceUser = this.value; render()"><option value="">All users</option>' +
-    users.map((u) => '<option value="' + u.id + '"' + (String(u.id) === state.deviceUser ? ' selected' : '') + '>' + esc(u.name) + '</option>').join('') + '</select>';
-  return '<p class="page-intro">A user is a customer. Each of their PCs running anti_bot_browser is a device. To add one, choose Add device and enter the one-time code in the app.</p>' +
-    card('Users', '', '', table(['User', 'Status', ['Devices', 'num'], ['Requests today', 'num'], ''], userRows || emptyRow(5, 'No users yet. Choose New user.'))) +
-    card('Devices', '', filter, table(['Device', 'User', 'Status', 'Last seen', ['Requests today', 'num'], ''], deviceRows || emptyRow(6, 'No devices yet.')));
+  let sel = state.uSel;
+  const user = sel.userId ? users.find((u) => u.id === sel.userId) : null;
+  const pc = sel.deviceId ? devices.find((d) => d.id === sel.deviceId) : null;
+  const phone = pc && sel.phoneId ? phonesOf(pc).find((p) => phoneKey(pc.id, p.id) === sel.phoneId) : null;
+  const account = pc && sel.accountId ? accountsOf(pc).find((a) => a.id === sel.accountId) : null;
+  // The selection vanished (deleted, or a PC stopped reporting a phone): fall back to its parent.
+  if ((sel.kind !== 'all' && !user) || (['pc', 'browser'].includes(sel.kind) && !pc) || (sel.kind === 'phone' && !phone) || (sel.kind === 'account' && !account)) {
+    sel = state.uSel = !user ? { kind: 'all' } : pc ? { kind: 'pc', userId: user.id, deviceId: pc.id } : { kind: 'user', userId: user.id };
+  }
+  let main;
+  if (sel.kind === 'all') {
+    const q = state.userSearch.toLowerCase();
+    const shown = users.filter((u) => !q || [u.name, u.email, ...devices.filter((d) => d.user_id === u.id).flatMap((d) => [d.name, d.pc_id, ...phonesOf(d).map((p) => p.label)])]
+      .some((v) => String(v || '').toLowerCase().includes(q)));
+    const rows = shown.map((u) => '<tr><td><a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;user&quot;, userId: ' + u.id + ' })"><b>' + esc(u.name) + '</b></a><span class="sub">' + esc(u.email || 'no email') + '</span></td>' +
+      '<td>' + (u.enabled ? pill('ok', 'active') : pill('plain', 'disabled')) + '</td>' +
+      '<td>' + plural(u.devices, 'PC') + ' · ' + plural(u.phones, 'phone') + '<span class="sub">' + plural(u.accounts, 'account') + '</span></td>' +
+      '<td>' + (stageSummary(devices.filter((d) => d.user_id === u.id).flatMap(accountsOf)) || '<span class="faint">—</span>') + '</td>' +
+      '<td class="num">' + fmt(u.today.requests) + '<span class="sub">' + fmt(u.today.tokens) + ' tok</span></td>' +
+      '<td>' + userActions(u) + '</td></tr>').join('');
+    const search = '<input type="search" id="userSearch" aria-label="Search users" placeholder="Search users, PCs or phones…" value="' + esc(state.userSearch) + '" oninput="state.userSearch = this.value; clearTimeout(window.userSearchTimer); window.userSearchTimer = setTimeout(render, 250)" style="min-width:240px">';
+    main = '<div><h2 class="px-title">All users</h2><p class="muted" style="margin:2px 0 0">' + plural(users.length, 'user') + ' · ' + plural(devices.length, 'PC') + ' · ' +
+        plural(users.reduce((n, u) => n + u.phones, 0), 'phone') + ' · ' + plural(users.reduce((n, u) => n + u.accounts, 0), 'account') + '</p></div>' +
+      card('', '', search, table(['User', 'Status', 'Devices', 'Accounts to look at', ['Requests today', 'num'], ''], rows || emptyRow(6, q ? 'Nothing matches your search.' : 'No users yet. Choose New user.')));
+  } else if (sel.kind === 'user') {
+    const pcs = devices.filter((d) => d.user_id === user.id);
+    main = '<div class="panel-head"><div><h2 class="px-title">' + esc(user.name) + '</h2><p class="muted" style="margin:2px 0 0">' + (user.enabled ? pill('ok', 'active') : pill('plain', 'disabled')) + ' ' + esc(user.email || 'no email') + '</p></div>' + userActions(user) + '</div>' +
+      statCards([['PCs', fmt(user.devices), pcs.filter(online).length + ' online'], ['Phones', fmt(user.phones), 'running these accounts'], ['Accounts', fmt(user.accounts), 'on this server’s proxies'],
+        ['Need attention', fmt(pcs.flatMap(accountsOf).filter((a) => a.stage === 'attention').length), 'accounts Facebook stopped'],
+        ['Gemini today', fmt(user.today.requests), fmt(user.today.tokens) + ' tokens']]) +
+      card('Devices', 'Each PC, and the phones on it that run accounts on this server’s proxies.', '', devicesTable(pcs, false)) +
+      accountsTable(pcs.flatMap(accountsOf), pcs.flatMap(phonesOf), true);
+  } else if (sel.kind === 'pc') {
+    const inv = pc.inventory;
+    const phoneRows = phonesOf(pc).map((ph) => {
+      const leases = Object.values(inv.leases).filter((l) => l.phones[ph.id]).length;
+      return '<tr><td><a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;phone&quot;, userId: ' + user.id + ', deviceId: ' + pc.id + ', phoneId: &quot;' + phoneKey(pc.id, ph.id) + '&quot; })"><b>' + esc(ph.label) + '</b></a><span class="sub">' + esc([ph.model, ph.android && 'Android ' + ph.android].filter(Boolean).join(' · ')) + '</span></td>' +
+        '<td>' + phoneStatus(ph) + '</td><td>' + esc(ago(ph.last_seen)) + '</td><td class="num">' + fmt(ph.accounts) + '</td><td class="num">' + fmt(leases) + '</td></tr>';
+    }).join('');
+    main = '<div class="panel-head"><div><h2 class="px-title">' + esc(pc.name) + '</h2><p class="muted" style="margin:2px 0 0">' + deviceStatus(pc) + ' PC of <a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;user&quot;, userId: ' + user.id + ' })">' + esc(user.name) + '</a></p></div>' +
+        acts([btn('Edit', 'editDevice(' + pc.id + ')')], [[pc.enabled ? 'Disable' : 'Enable', 'toggleDevice(' + pc.id + ',' + !pc.enabled + ')'], null, ['Remove', 'removeDevice(' + pc.id + ')', 'danger']]) + '</div>' +
+      statCards([['Last seen', esc(ago(pc.last_seen_at)), esc(pc.last_ip || 'no address')], ['Phones', inv ? fmt(inv.phones.length) : '—', inv ? 'reported ' + esc(ago(pc.inventory_at)) : 'no report yet'],
+        ['Browser accounts', inv ? fmt(inv.accounts.browser) : '—', 'on this server’s proxies'], ['Phone accounts', inv ? fmt(inv.accounts.phone) : '—', 'on this server’s proxies'],
+        ['Leased proxies', inv ? fmt(Object.keys(inv.leases).length) : '—', 'in this PC’s pool'], ['Gemini today', fmt(pc.today.requests), fmt(pc.today.tokens) + ' tokens']]) +
+      card('Phones', '', '', table(['Phone', 'Status', 'Last seen', ['Accounts', 'num'], ['Proxies in use', 'num']], phoneRows || emptyRow(5, inv ? 'No phones on this PC.' : 'This PC hasn’t reported yet. Phones show up once the app is updated and connected.'))) +
+      (inv ? accountsTable(accountsOf(pc), phonesOf(pc), true) : '') +
+      '<p class="faint small mono" style="margin:0">PC id ' + esc(pc.pc_id) + '</p>';
+  } else if (sel.kind === 'browser') {
+    const web = accountsOf(pc).filter((a) => !a.phone);
+    main = '<div class="panel-head"><div><h2 class="px-title">Browser accounts</h2><p class="muted" style="margin:2px 0 0">On <a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;pc&quot;, userId: ' + user.id + ', deviceId: ' + pc.id + ' })">' + esc(pc.name) + '</a> · ' +
+        '<a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;user&quot;, userId: ' + user.id + ' })">' + esc(user.name) + '</a></p></div></div>' +
+      statCards([['Accounts', fmt(pc.inventory ? pc.inventory.accounts.browser : web.length), 'browser profiles on this server’s proxies'],
+        ['Need attention', fmt(web.filter((a) => a.stage === 'attention').length), 'Facebook asked to verify or log in'],
+        ['Ready', fmt(web.filter((a) => a.stage === 'ready').length), 'no problems found']]) +
+      accountsTable(web, [], false);
+  } else if (sel.kind === 'account') {
+    const ph = account.phone ? phonesOf(pc).find((p) => p.id === account.phone) : null;
+    const where = ph ? '<a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;phone&quot;, userId: ' + user.id + ', deviceId: ' + pc.id + ', phoneId: &quot;' + phoneKey(pc.id, ph.id) + '&quot; })">' + esc(ph.label) + '</a>' : 'Browser';
+    main = '<div class="panel-head"><div><h2 class="px-title">' + esc(account.name) + '</h2><p class="muted" style="margin:2px 0 0">' + stagePill(account.stage) + ' Account on ' + where + ' · ' +
+        '<a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;pc&quot;, userId: ' + user.id + ', deviceId: ' + pc.id + ' })">' + esc(pc.name) + '</a> · ' +
+        '<a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;user&quot;, userId: ' + user.id + ' })">' + esc(user.name) + '</a></p></div>' +
+        (account.lease ? btn('Lease history', "openLease('" + account.lease + "')") : '') + '</div>' +
+      statCards([['Stage', esc(account.stage ? STAGES[account.stage][1] : 'unknown'), 'as the PC worked it out'], ['Runs on', ph ? esc(ph.label) : 'Browser', ph ? 'phone' : 'browser profile'],
+        ['Proxy', account.lease ? '<span class="mono small">' + esc(account.lease) + '</span>' : 'own', account.lease ? 'leased from this server' : 'not from this server'],
+        ['Reported', esc(ago(pc.inventory_at)), 'by ' + esc(pc.name)]]) +
+      card('Why', '', '', '<div class="card-body">' + (account.reason ? esc(account.reason) : '<span class="faint">No details.</span>') + '</div>');
+  } else {
+    const inv = pc.inventory;
+    const ids = Object.entries(inv.leases).filter(([, l]) => l.phones[phone.id]).map(([id, l]) => [id, l.phones[phone.id]]);
+    main = '<div class="panel-head"><div><h2 class="px-title">' + esc(phone.label) + '</h2><p class="muted" style="margin:2px 0 0">' + phoneStatus(phone) + ' Phone on <a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;pc&quot;, userId: ' + user.id + ', deviceId: ' + pc.id + ' })">' + esc(pc.name) + '</a> · ' +
+        '<a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;user&quot;, userId: ' + user.id + ' })">' + esc(user.name) + '</a></p></div></div>' +
+      statCards([['Android', esc(phone.android || '—'), esc(phone.model || 'model unknown')], ['Accounts', fmt(phone.accounts), 'on this phone'],
+        ['Proxies in use', fmt(ids.length), 'leased from this server'], ['Last seen', esc(ago(phone.last_seen)), 'by its PC']]) +
+      accountsTable(accountsOf(pc).filter((a) => a.phone === phone.id), [phone], false) +
+      card('Leased proxies on this phone', '', '', table(['Lease', ['Accounts', 'num'], ''], ids.map(([id, n]) => '<tr><td class="mono">' + esc(id) + '</td><td class="num">' + fmt(n) + '</td><td>' + acts([btn('History', "openLease('" + id + "')")]) + '</td></tr>').join('') || emptyRow(3, 'No leased proxies on this phone.')));
+  }
+  return '<div class="px-layout"><aside class="card tree">' + usersTree(users, devices) + '</aside><div class="px-main">' + main + '</div></div>';
 };
 const userFields = (u = {}) => [[{ name: 'name', label: 'Name', required: true, maxlength: 100, value: u.name }, { name: 'email', label: 'Email', type: 'email', value: u.email, placeholder: 'Optional' }]];
+function setProxyLimit(id) {
+  const u = userCache.find((x) => x.id === id); if (!u) return;
+  openForm({ title: 'Proxy limit for ' + u.name, text: 'Now holding ' + esc(limitText(u.proxies)) + '.', submit: 'Save limit',
+    fields: [{ name: 'max_proxies', label: 'Most proxies at once', type: 'number', value: u.proxies.max != null ? u.proxies.max : '', placeholder: 'No limit',
+      help: 'Profiles sharing a proxy count once. Empty means no limit; 0 stops new leases. Lowering it ends no leases.' }],
+    onSubmit: async (v) => { await api('/users/' + id, { method: 'PATCH', body: { max_proxies: v.max_proxies === '' ? null : Number(v.max_proxies) } }); toast('Proxy limit saved'); } });
+}
 function addUser() {
   openForm({ title: 'New user', submit: 'Create user', rows: userFields(), onSubmit: async (v) => {
     const r = await api('/users', { method: 'POST', body: { name: v.name.trim(), email: v.email.trim() || null } });
@@ -549,6 +778,12 @@ function editUser(id) {
 }
 const toggleUser = (id, enabled) => enabled ? run(() => api('/users/' + id, { method: 'PATCH', body: { enabled } }), 'User enabled')
   : confirmAction('Disable this user?', 'All of their devices stop working until you enable the user again. Their leases stay theirs.', 'Disable user', () => api('/users/' + id, { method: 'PATCH', body: { enabled } }));
+function revokeUserLeases(id) {
+  const u = userCache.find((x) => x.id === id) || { name: 'this user', leases: 0 };
+  openForm({ title: 'Revoke all leases of ' + u.name + '?', text: 'Ends ' + fmt(u.leases) + ' active lease(s) now; their proxies rest before anyone else can lease them. The user stays enabled and can lease again up to their limit.',
+    submit: 'Revoke all', danger: true, fields: [{ name: 'note', label: 'Note (optional)', maxlength: 200, placeholder: 'For example: unpaid' }],
+    onSubmit: async (v) => { const r = await api('/users/' + id + '/revoke-leases', { method: 'POST', body: { note: v.note.trim() } }); toast(r.revoked + ' lease(s) revoked'); } });
+}
 const deleteUser = (id) => confirmAction('Delete this user?', 'This removes the user and their devices and ends all of their leases. Usage history is kept. This can’t be undone.', 'Delete user', () => api('/users/' + id, { method: 'DELETE' }));
 function enroll(id) {
   const u = userCache.find((x) => x.id === id) || { name: 'this user' };
@@ -559,6 +794,62 @@ function enroll(id) {
       setTimeout(() => showSecret('Enrollment code', 'Works once, until ' + esc(date(r.expires_at)) + '.', r.code));
     } });
 }
+// ---- proxy customers: limits, proxy time (billing) and leases per user ------------
+pages.proxyusers = async () => {
+  const [users, month, last] = await Promise.all([api('/users'),
+    api('/billing?from=' + monthStart(0) + '&to=' + monthStart(1)), api('/billing?from=' + monthStart(-1) + '&to=' + monthStart(0))]);
+  userCache = users;
+  const thisMs = Object.fromEntries(month.map((b) => [b.user.id, b.ms])), lastMs = Object.fromEntries(last.map((b) => [b.user.id, b.ms]));
+  const rows = users.map((u) => {
+    const full = u.proxies.max != null && u.proxies.held >= u.proxies.max;
+    return '<tr><td><a href="#proxyuser/' + u.id + '"><b>' + esc(u.name) + '</b></a><span class="sub">' + esc(u.email || 'no email') + '</span></td>' +
+      '<td>' + (u.enabled ? pill('ok', 'active') : pill('plain', 'disabled')) + '</td>' +
+      '<td class="num">' + esc(limitText(u.proxies)) + (full ? '<span class="sub warn-text">at the limit</span>' : '') + '</td>' +
+      '<td class="num">' + fmt(u.leases) + '</td>' +
+      '<td class="num">' + hrs(thisMs[u.id] || 0) + '</td><td class="num">' + hrs(lastMs[u.id] || 0) + '</td>' +
+      '<td>' + acts([btn('Open', "location.hash='proxyuser/" + u.id + "'"), btn('Set limit', 'setProxyLimit(' + u.id + ')')],
+        [['View leases', "state.leaseUser='" + u.id + "'; location.hash='leases'"], null, ['Revoke all leases', 'revokeUserLeases(' + u.id + ')', 'danger']]) + '</td></tr>';
+  }).join('');
+  return '<p class="page-intro">Each user’s proxy limit, the proxies they hold now, and their proxy time for billing. Users and their PCs are managed under Users &amp; devices.</p>' +
+    card('Proxy customers', '', '', table(['User', 'Status', ['Proxies held', 'num'], ['Profiles on them', 'num'], ['Proxy time, ' + esc(monthName(0)), 'num'], ['Proxy time, ' + esc(monthName(-1)), 'num'], ''],
+      rows || emptyRow(7, 'No users yet. Add them under Users &amp; devices.')));
+};
+
+pages.user = async () => {
+  const id = Number(location.hash.split('/')[1]);
+  const [users, devices, active, ended, month, last] = await Promise.all([api('/users'), api('/devices?user_id=' + id),
+    api('/leases?state=active&user_id=' + id), api('/leases?state=ended&user_id=' + id),
+    api('/billing?user_id=' + id + '&from=' + monthStart(0) + '&to=' + monthStart(1)), api('/billing?user_id=' + id + '&from=' + monthStart(-1) + '&to=' + monthStart(0))]);
+  userCache = users; deviceCache = devices;
+  const u = users.find((x) => x.id === id);
+  if (!u) return card('User not found', '', '', '<div class="card-body">This user no longer exists. <a href="#proxyusers">Back to Proxy customers</a></div>');
+  $('title').textContent = u.name + ' · proxies';
+  $('topActions').innerHTML = '<a class="btn" href="#proxyusers">All proxy customers</a> <button class="btn" onclick="setProxyLimit(' + id + ')">Set limit</button>';
+  const thisMonth = month[0] || { ms: 0, leases: 0, proxies: [] }, lastMonth = last[0] || { ms: 0 };
+  const stats = [
+    ['Proxies held', esc(limitText(u.proxies)), u.proxies.max == null ? 'no limit set' : u.proxies.held >= u.proxies.max ? 'at the limit' : (u.proxies.max - u.proxies.held) + ' more allowed'],
+    ['Profiles on them', fmt(u.leases), 'active leases'],
+    ['Proxy time, ' + esc(monthName(0)), hrs(thisMonth.ms), thisMonth.proxies.length + ' proxies so far'],
+    ['Proxy time, ' + esc(monthName(-1)), hrs(lastMonth.ms), 'last month'],
+  ];
+  const leaseRows = active.map((l) => '<tr><td class="mono nowrap">' + esc(l.id) + '</td><td>' + (l.proxy ? esc(l.proxy.label || '#' + l.proxy.id) + ' ' + cc(l.proxy.country_code) : '<span class="faint">deleted</span>') + '</td>' +
+    '<td>' + esc(l.device ? l.device.name : 'no device') + '</td><td>' + leaseUse(devices, l.id) + '</td><td>' + esc(ago(l.started_at)) + '</td>' +
+    '<td>' + acts([btn('History', "openLease('" + l.id + "')")], [['Revoke lease', "revokeLease('" + l.id + "')", 'danger']]) + '</td></tr>').join('');
+  const billRows = thisMonth.proxies.map((p) => '<tr><td>' + (p.id == null ? '<span class="faint">deleted proxy</span>' : esc(p.label || '#' + p.id)) + ' ' + cc(p.country_code) + '</td>' +
+    '<td class="num">' + fmt(p.leases) + '</td><td class="num">' + hrs(p.ms) + '</td></tr>').join('');
+  const reasons = { released: 'returned', swapped: 'swapped', revoked: 'revoked', proxy_disabled: 'proxy disabled', proxy_removed: 'proxy deleted', source_removed: 'source deleted', user_removed: 'user deleted' };
+  const endedRows = ended.slice(0, 20).map((l) => '<tr><td class="mono nowrap">' + esc(l.id) + '</td><td>' + (l.proxy ? esc(l.proxy.label || '#' + l.proxy.id) : '<span class="faint">deleted</span>') + '</td>' +
+    '<td>' + esc(reasons[l.end_reason] || l.end_reason || '') + '</td><td>' + esc(dur((l.ended_at || Date.now()) - l.started_at)) + '<span class="sub">ended ' + esc(ago(l.ended_at)) + '</span></td>' +
+    '<td>' + acts([btn('History', "openLease('" + l.id + "')")]) + '</td></tr>').join('');
+  return '<p class="page-intro">' + (u.enabled ? pill('ok', 'active') : pill('plain', 'disabled')) + ' ' + esc(u.email || 'no email') +
+      ' · <a href="#users" onclick="state.uSel = { kind: &quot;user&quot;, userId: ' + id + ' }">PCs and phones under Users &amp; devices</a></p>' +
+    '<div class="stats">' + stats.map(([l, v, h]) => '<div class="card stat"><div class="label">' + l + '</div><div class="value">' + v + '</div><div class="hint">' + h + '</div></div>').join('') + '</div>' +
+    card('Active leases', 'Proxies this user holds now, by device and profile.', active.length ? btn('Revoke all', 'revokeUserLeases(' + id + ')', 'danger') : '',
+      table(['Lease', 'Proxy', 'PC', 'Used by', 'Since', ''], leaseRows || emptyRow(6, 'No active leases.'))) +
+    card('Proxy time, ' + esc(monthName(0)), 'For billing. Profiles sharing one proxy count once.', '', table(['Proxy', ['Leases', 'num'], ['Time', 'num']], billRows || emptyRow(3, 'No proxy time this month.'))) +
+    card('Recent ended leases', '', ended.length > 20 ? '<a class="small" href="#leases" onclick="state.leaseUser=\'' + id + '\'; state.leaseTab=\'ended\'">All ' + ended.length + '</a>' : '',
+      table(['Lease', 'Proxy', 'Ended by', 'Held for', ''], endedRows || emptyRow(5, 'No ended leases.')));
+};
 function editDevice(id) {
   const d = deviceCache.find((x) => x.id === id); if (!d) return;
   openForm({ title: 'Edit device', rows: [[{ name: 'name', label: 'Name', required: true, maxlength: 100, value: d.name }, { name: 'rpm', label: 'Gemini requests per minute', type: 'number', value: d.rpm ?? '', placeholder: 'No limit' }]],
@@ -599,7 +890,7 @@ function pxVisible() {
   });
 }
 const treeItem = (label, count, active, onclick, opts = {}) =>
-  '<div class="tree-row' + (active ? ' active' : '') + (opts.child ? ' child' : '') + '">' +
+  '<div class="tree-row' + (active ? ' active' : '') + (opts.child ? ' child' : '') + (opts.depth === 2 ? ' child2' : opts.depth === 3 ? ' child3' : '') + '">' +
   (opts.toggle !== undefined ? '<button class="tree-caret" aria-label="' + (opts.open ? 'Collapse' : 'Expand') + '" onclick="' + esc(opts.toggle) + '">' + (opts.open ? '▾' : '▸') + '</button>' : '<span class="tree-caret-pad"></span>') +
   '<button class="tree-label" onclick="' + esc(onclick) + '">' + (opts.icon || '') + '<span class="tree-name">' + esc(label) + '</span><span class="count">' + count + '</span></button>' +
   (opts.menu || '') + '</div>';
@@ -632,29 +923,32 @@ function latencyCell(p) {
   if (ms == null) return '<span class="faint">—</span>';
   return '<span class="' + (ms > 1500 ? 'bad-text' : ms > 600 ? 'warn-text' : '') + '">' + fmt(ms) + ' ms</span>';
 }
+// Proxy rows stay on one line; the details sit in hover tooltips (title).
+const tip = (text) => text ? ' title="' + esc(text) + '"' : '';
 function qualityCell(p) {
   const [kind, text] = GRADES[p.grade] || GRADES.untested;
   const h = p.health;
-  let sub = '';
+  let detail = '';
   if (h) {
     const speed = (v) => v == null ? '—' : v.toFixed(v < 10 ? 1 : 0);
-    sub = (h.download_mbps != null || h.upload_mbps != null ? '↓ ' + speed(h.download_mbps) + ' · ↑ ' + speed(h.upload_mbps) + ' Mbps · ' : '') + ago(h.checked_at);
-    if (h.error && (p.grade === 'dead' || p.grade === 'timeout')) sub = esc(h.error) + ' · ' + ago(h.checked_at);
+    detail = (h.download_mbps != null || h.upload_mbps != null ? '↓ ' + speed(h.download_mbps) + ' · ↑ ' + speed(h.upload_mbps) + ' Mbps · ' : '') + 'checked ' + ago(h.checked_at);
+    if (h.error && (p.grade === 'dead' || p.grade === 'timeout')) detail = h.error + ' · checked ' + ago(h.checked_at);
   }
-  return pill(kind, text) + (sub ? '<span class="sub">' + sub + '</span>' : '');
+  return '<span' + tip(detail) + '>' + pill(kind, text) + '</span>';
 }
 function assignmentCell(p) {
-  if (p.missingSince) return pill('bad', 'removed by provider') + '<span class="sub">since ' + esc(ago(p.missingSince)) + '</span>';
+  if (p.missingSince) return '<span' + tip('since ' + ago(p.missingSince)) + '>' + pill('bad', 'removed by provider') + '</span>';
   if (!p.enabled) return pill('plain', 'disabled');
-  if (!p.holder) return p.resting ? pill('warn', 'resting ' + dur(p.leaseCoolingUntil - Date.now())) + '<span class="sub">until another user can take it</span>' : '<span class="faint">Free</span>';
+  if (!p.holder) return p.resting ? '<span' + tip('until another user can take it') + '>' + pill('warn', 'resting ' + dur(p.leaseCoolingUntil - Date.now())) + '</span>' : '<span class="faint">Free</span>';
   const n = p.holder.profiles.length;
-  return '<b>' + esc(p.holder.user.name) + '</b> <span class="faint small">' + n + '/' + p.accountsPerProxy + '</span>' +
-    p.holder.profiles.map((h) => '<span class="sub">' + esc(h.device ? h.device.name : 'no device') + ' · ' + esc(h.profileId || '—') + '</span>').join('');
+  const profiles = p.holder.profiles.map((h) => (h.device ? h.device.name : 'no device') + ' · ' + (h.profileId || '—')).join('\n');
+  return '<span' + tip(profiles) + '><b>' + esc(p.holder.user.name) + '</b> <span class="faint small">' + n + '/' + p.accountsPerProxy + '</span></span>';
 }
 function locationCell(p) {
   const h = p.health || {};
-  if (!p.countryCode && !h.city) return '<span class="faint">Unknown</span>' + (h.exit_ip ? '<span class="sub mono">' + esc(h.exit_ip) + '</span>' : '');
-  return cc(p.countryCode) + (h.city ? ' ' + esc(h.city) : '') + '<span class="sub">' + esc(h.timezone || '') + (h.exit_ip ? (h.timezone ? ' · ' : '') + '<span class="mono">' + esc(h.exit_ip) + '</span>' : '') + '</span>';
+  const detail = [h.timezone, h.exit_ip && 'exit IP ' + h.exit_ip].filter(Boolean).join(' · ');
+  if (!p.countryCode && !h.city) return '<span class="faint"' + tip(detail) + '>Unknown</span>';
+  return '<span' + tip(detail) + '>' + cc(p.countryCode) + (h.city ? ' ' + esc(h.city) : '') + '</span>';
 }
 function proxyRow(p) {
   const more = [['Check now', 'checkOne(' + p.id + ')'], ['Edit', 'editProxy(' + p.id + ')']];
@@ -664,9 +958,10 @@ function proxyRow(p) {
     more.push(['Revoke all leases', 'revokeProxy(' + p.id + ')', 'danger']);
   }
   more.push(null, [p.enabled ? 'Disable' : 'Enable', 'toggleProxy(' + p.id + ',' + !p.enabled + ')'], ['Delete', 'deleteProxy(' + p.id + ')', 'danger']);
-  return '<tr' + (pxSelected.has(p.id) ? ' class="selected"' : '') + '><td class="pick"><input type="checkbox" aria-label="Select proxy" ' + (pxSelected.has(p.id) ? 'checked ' : '') + 'onchange="pxPick(' + p.id + ', this.checked)"></td>' +
-    '<td><span class="mono">' + esc(p.origin.replace(/^[a-z0-9]+:\/\//, '')) + '</span><span class="sub">' + esc(p.origin.split(':')[0]) + ' · ' + esc(p.source ? p.source.name : 'no source') + (p.label ? ' · ' + esc(p.label) : '') + '</span></td>' +
-    '<td>' + locationCell(p) + '</td><td class="who">' + assignmentCell(p) + '</td><td class="nowrap">' + latencyCell(p) + '</td><td>' + qualityCell(p) + '</td>' +
+  const about = [p.origin.split(':')[0], p.source ? p.source.name : 'no source', p.label].filter(Boolean).join(' · ');
+  return '<tr class="px-row' + (pxSelected.has(p.id) ? ' selected' : '') + '"><td class="pick"><input type="checkbox" aria-label="Select proxy" ' + (pxSelected.has(p.id) ? 'checked ' : '') + 'onchange="pxPick(' + p.id + ', this.checked)"></td>' +
+    '<td><span class="mono"' + tip(about) + '>' + esc(p.origin.replace(/^[a-z0-9]+:\/\//, '')) + '</span></td>' +
+    '<td>' + locationCell(p) + '</td><td>' + assignmentCell(p) + '</td><td>' + latencyCell(p) + '</td><td>' + qualityCell(p) + '</td>' +
     '<td>' + acts([btn('Check', 'checkOne(' + p.id + ')')], more) + '</td></tr>';
 }
 
@@ -703,7 +998,7 @@ pages.proxies = async () => {
     if (p.countryCode && p.health && p.health.city) locations.set(p.countryCode + '|' + p.health.city, p.countryCode + ' · ' + p.health.city);
   }
   const locOptions = [...locations.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  const filters = '<div class="toolbar grow"><input type="search" class="grow" placeholder="Search host, source, location, user or profile…" aria-label="Search proxies" value="' + esc(state.pxSearch) + '" oninput="state.pxSearch=this.value; clearTimeout(window.st); window.st=setTimeout(render, 250)">' +
+  const filters = '<div class="toolbar grow"><input type="search" id="pxSearch" class="grow" placeholder="Search host, source, location, user or profile…" aria-label="Search proxies" value="' + esc(state.pxSearch) + '" oninput="state.pxSearch=this.value; clearTimeout(window.st); window.st=setTimeout(render, 250)">' +
     '<select aria-label="Folder" onchange="pxGo(state.pxSource, this.value || null)"><option value="">All proxies</option>' + FOLDERS.map(([f, l]) => '<option value="' + f + '"' + (folder === f ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
     '<select aria-label="Location" onchange="state.pxLocation=this.value; render()"><option value="">All locations</option>' + locOptions.map(([v, l]) => '<option value="' + esc(v) + '"' + (state.pxLocation === v ? ' selected' : '') + '>' + esc(l) + '</option>').join('') + '</select></div>';
 
@@ -723,7 +1018,7 @@ pages.proxies = async () => {
       '<td><div class="actions"><button class="btn ghost sm" onclick="checkScope({ ids: [' + ids.join(',') + '] })">Check folder</button></div></td></tr>';
     if (!pxCollapsed.has(f)) rows += group.map(proxyRow).join('');
   }
-  const head = '<div class="table-wrap"><table class="px-table"><thead><tr><th class="pick"></th><th>Proxy</th><th>Location / timezone</th><th>Assignment</th><th>Latency</th><th>Quality</th><th class="num">Actions</th></tr></thead><tbody>' +
+  const head = '<div class="table-wrap"><table class="px-table"><thead><tr><th class="pick"></th><th>Proxy</th><th>Location</th><th>Assignment</th><th>Latency</th><th>Quality</th><th class="num">Actions</th></tr></thead><tbody>' +
     (rows || emptyRow(7, px.proxies.length ? 'No proxies match.' : 'No proxies yet. Add a source with + and import its proxies.')) + '</tbody></table></div>';
 
   const title = source ? esc(source.name) : 'All proxies';
@@ -878,13 +1173,25 @@ function revokeLease(id) {
 
 // ---- render loop -------------------------------------------------------------
 let rendering = false;
+let lastRendered = null;
 async function render() {
   if (rendering) return; rendering = true;
   const id = current();
-  $('title').textContent = PAGES.find((p) => p.id === id).label;
+  $('title').textContent = id === 'user' ? 'User' : PAGES.find((p) => p.id === id).label;
   $('topActions').innerHTML = '';
+  // Redrawing replaces the page; a search box being typed in keeps its focus and cursor.
+  const typing = document.activeElement && document.activeElement.id && $('page').contains(document.activeElement) ? document.activeElement : null;
+  const caret = typing && typing.selectionStart;
+  // The tree scrolls on its own; a redraw of the same page keeps its place.
+  const oldTree = $('page').querySelector('.tree');
+  const treeTop = id === lastRendered && oldTree ? oldTree.scrollTop : 0;
   try {
     $('page').innerHTML = await pages[id]();
+    lastRendered = id;
+    const newTree = $('page').querySelector('.tree');
+    if (newTree && treeTop) newTree.scrollTop = treeTop;
+    const again = typing && $(typing.id);
+    if (again) { again.focus(); if (caret != null && again.setSelectionRange) again.setSelectionRange(caret, caret); }
     $('updated').textContent = 'Updated ' + new Date().toLocaleTimeString();
   } catch (error) {
     if (error.message !== 'unauthorized') $('page').innerHTML = card('Could not load this page', '', '', '<div class="card-body">' + esc(error.message) + '<p class="muted">If you just updated the server, check that the database schema is up to date.</p></div>');

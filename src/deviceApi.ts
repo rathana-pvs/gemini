@@ -3,6 +3,7 @@ import type { ClientRegistry } from './clients.js';
 import type { UserDirectory } from './users.js';
 import { LeaseError, type LeaseStore } from './leases.js';
 import type { Client } from './clients.js';
+import { onlyOwnLeases, parseInventory } from './inventory.js';
 
 /** Best-effort caller address for the device list. Informational only, never used for authorization. */
 export function callerIp(c: Context): string | null {
@@ -42,6 +43,19 @@ export function deviceApi(users: UserDirectory, clients: ClientRegistry, leases:
     users.touch(client.deviceId, callerIp(c));
     const me = await users.me(client.deviceId);
     return me ? c.json(me) : c.json({ error: 'Missing or invalid device token' }, 401);
+  });
+
+  // The PC reports its phones, account counts and which accounts use each lease (see inventory.ts).
+  r.put('/me/inventory', async (c) => {
+    const client = await clients.authenticate(bearer(c));
+    if (!client?.deviceId) return c.json({ error: 'Missing or invalid device token' }, 401);
+    users.touch(client.deviceId, callerIp(c));
+    const inventory = parseInventory(await c.req.json().catch(() => null));
+    if (typeof inventory === 'string') return c.json({ error: inventory }, 400);
+    const named = [...new Set([...Object.keys(inventory.leases), ...inventory.account_list.map((a) => a.lease).filter((l): l is string => !!l)])];
+    const own = new Set(client.userId ? await leases.heldBy(client.userId, named) : []);
+    await users.saveInventory(client.deviceId, onlyOwnLeases(inventory, own));
+    return c.json({ ok: true });
   });
 
   // ---- proxy leases (device token required) -------------------------------

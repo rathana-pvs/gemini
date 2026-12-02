@@ -6,7 +6,7 @@ The central server for anti_bot_browser. It does three jobs:
 2. **Proxy provider**: imports upstream proxies (Webshare or added by hand), leases each one to exactly one user, and **relays** all traffic through its own SOCKS5 server, so upstream logins never leave the server.
 3. **Usage ledger**: records who used what (lease time, bytes, tokens), for pay-as-you-go billing.
 
-Status: phases 1 (identity), 2 (leasing), 3 (relay) and 5 (anti_bot_browser client) are built, plus proxy sources, automatic folders, health checks and accounts-per-proxy sharing within one user. Phase 4 (ledger and billing) is skipped for now. Decisions made: relay through the server; proxies are for customers only, and the gateway calls Gemini directly (the old outbound proxy routing was removed). Open items are marked **(default)** and can be changed.
+Status: phases 1 (identity), 2 (leasing), 3 (relay) and 5 (anti_bot_browser client) are built, plus proxy sources, automatic folders, health checks and accounts-per-proxy sharing within one user. Phase 4 (ledger and billing) is skipped for now, except per-user proxy limits (`gkr_users.max_proxies`) and proxy time per user, which are built. Proxy time is computed from lease history; deleting a user deletes their leases, so it goes too. Decisions made: relay through the server; proxies are for customers only, and the gateway calls Gemini directly (the old outbound proxy routing was removed). Open items are marked **(default)** and can be changed.
 
 ---
 

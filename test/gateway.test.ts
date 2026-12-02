@@ -668,6 +668,109 @@ test('profiles of one user share a proxy up to the limit; another user never joi
   await admin('/proxies/sources/' + source, { method: 'DELETE' });
 });
 
+test('per-user proxy limit, revoking all leases of a user, and proxy time for billing', async () => {
+  const { id: userId } = await json(post('/users', { name: 'Erin', max_proxies: 1 }));
+  const { code } = await json(post(`/users/${userId}/enrollments`, {}));
+  const { token } = await json(gw.app.request('/api/devices/enroll', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, pc_id: 'pc-e', name: 'pc-e' }),
+  }));
+  const device = (method: string, path: string, body?: unknown) => gw.app.request('/api' + path, {
+    method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const lease = (profile: string) => device('POST', '/proxies/leases', { profile_id: profile, country: 'SE' });
+  const erin = async () => (await json(admin('/users'))).find((u: any) => u.id === userId);
+  const source = (await json(post('/proxies/sources', { name: 'Limits', provider: 'manual', accountsPerProxy: 1 }))).id;
+  await post(`/proxies/sources/${source}/import`, { country: 'SE', text: [1, 2, 3, 4, 5, 6].map((n) => `198.51.100.${40 + n}:8000`).join('\n') });
+
+  // Bad limits are refused; the limit shows on the Users list and to the device.
+  for (const bad of [-1, 1.5, '3', 100_001]) assert.equal((await admin(`/users/${userId}`, { method: 'PATCH', body: JSON.stringify({ max_proxies: bad }) })).status, 400);
+  // A lease carries where its proxy exits (from the server's last check), so devices needn't look it up.
+  await db.query('update gkr_proxies set health = $1::text::jsonb, checked_at = 5 where source_id = $2', [
+    JSON.stringify({ exit_ip: '203.0.113.9', country_code: 'SE', city: 'Stockholm', timezone: 'Europe/Stockholm', grade: 'good' }), source]);
+  const first = await lease('e1');
+  assert.equal(first.status, 201);
+  assert.deepEqual((await first.json()).location,
+    { exit_ip: '203.0.113.9', country_code: 'SE', city: 'Stockholm', timezone: 'Europe/Stockholm', checked_at: 5 });
+  const capped = await lease('e2');
+  assert.equal(capped.status, 409);
+  assert.match((await capped.json()).error, /hold 1 proxy at a time/);
+  assert.deepEqual((await erin()).proxies, { held: 1, max: 1 });
+  assert.deepEqual((await json(device('GET', '/me'))).proxies, { held: 1, max: 1 });
+
+  // Raising the limit lets more in. Racing requests for new proxies never go past it.
+  assert.equal((await admin(`/users/${userId}`, { method: 'PATCH', body: JSON.stringify({ max_proxies: 3 }) })).status, 200);
+  const race = await Promise.all(['r1', 'r2', 'r3', 'r4'].map(lease));
+  assert.equal(race.filter((r) => r.status === 201).length, 2, 'only two more fit under a limit of 3');
+  assert.deepEqual((await erin()).proxies, { held: 3, max: 3 });
+
+  // No limit at all.
+  assert.equal((await admin(`/users/${userId}`, { method: 'PATCH', body: JSON.stringify({ max_proxies: null }) })).status, 200);
+  assert.equal((await lease('e5')).status, 201);
+  assert.deepEqual((await erin()).proxies, { held: 4, max: null });
+
+  // Revoke all: every lease ends, the user stays enabled and holds nothing.
+  assert.equal((await post('/users/999999/revoke-leases', {})).status, 404);
+  assert.deepEqual(await json(post(`/users/${userId}/revoke-leases`, { note: 'unpaid' })), { revoked: 4 });
+  assert.deepEqual((await erin()).proxies, { held: 0, max: null });
+  assert.equal((await erin()).enabled, true);
+  assert.equal((await json(device('GET', '/proxies/leases'))).length, 0);
+
+  // The PC reports its phones and accounts; the admin sees them per device and per user.
+  const report = (body: unknown) => gw.app.request('/api/me/inventory', {
+    method: 'PUT', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const mine = (await json(admin(`/leases?state=ended&user_id=${userId}`)))[0].id;
+  const good = {
+    phones: [{ id: 'ph_aaaa1111', label: 'Pixel 7', model: 'Pixel 7', android: '14', accounts: 3, last_seen: 1000, status: 'online', busy: true },
+      { id: 'ph_bbbb2222', label: 'Galaxy', accounts: 1, status: 'sleeping' }],
+    accounts: { browser: 2, phone: 4 },
+    account_list: [{ id: 'ac_11112222', name: 'Page 1', phone: 'ph_aaaa1111', stage: 'attention', reason: 'Facebook asked to log in', lease: mine },
+      { id: 'ac_33334444', name: 'Page 2', phone: null, stage: 'bogus', lease: 'ls_notmine12345' }],
+    // A lease of another user (or made up) is dropped; the user's own is kept.
+    leases: { [mine]: { browser: 1, phones: { ph_aaaa1111: 2 } }, ls_notmine12345: { browser: 1, phones: {} } },
+  };
+  assert.equal((await gw.app.request('/api/me/inventory', { method: 'PUT', body: '{}' })).status, 401);
+  for (const bad of [null, { ...good, phones: 'x' }, { ...good, phones: [{ id: 'bad id!' }] }, { ...good, accounts: { browser: -1, phone: 0 } },
+    { ...good, leases: { ls_abcdefgh1234: { browser: 0, phones: { ph_unknown1: 1 } } } }, { ...good, leases: { nope: { browser: 0, phones: {} } } },
+    { ...good, account_list: [{ id: 'nope', name: 'x' }] }, { ...good, account_list: [{ id: 'ac_55556666', phone: 'ph_unknown1' }] }]) {
+    assert.equal((await report(bad)).status, 400, JSON.stringify(bad));
+  }
+  assert.equal((await report({ ...good, extra: 'ignored' })).status, 200);
+  const pc = (await json(admin(`/devices?user_id=${userId}`)))[0];
+  assert.deepEqual(pc.inventory.phones[1], { id: 'ph_bbbb2222', label: 'Galaxy', model: null, android: null, accounts: 1, last_seen: null, status: null, busy: false });
+  assert.deepEqual([pc.inventory.phones[0].status, pc.inventory.phones[0].busy], ['online', true]);
+  assert.deepEqual(pc.inventory.leases, { [mine]: good.leases[mine] });
+  assert.deepEqual(pc.inventory.account_list, [
+    { id: 'ac_11112222', name: 'Page 1', phone: 'ph_aaaa1111', stage: 'attention', reason: 'Facebook asked to log in', lease: mine },
+    { id: 'ac_33334444', name: 'Page 2', phone: null, stage: null, reason: null, lease: null }]);
+  assert.ok(pc.inventory_at > 0);
+  const listed = await erin();
+  assert.deepEqual([listed.devices, listed.phones, listed.accounts], [1, 2, 6]);
+
+  // Billing: leases on one proxy are merged (profiles sharing it count once) and cut to the period;
+  // a lease whose proxy was deleted counts on its own.
+  const { id: billId } = await json(post('/users', { name: 'Billing' }));
+  const proxyId = (await json(admin('/proxies'))).proxies.find((p: any) => p.source?.id === source).id;
+  const add = (id: string, proxy: number | null, start: number, end: number) => db.query(
+    `insert into gkr_leases (id, proxy_id, user_id, profile_id, secret_hash, secret_enc, state, started_at, ended_at, end_reason)
+     values ($1, $2, $3, $1, 'x', 'x', 'released', $4, $5, 'released')`, [id, proxy, billId, start, end]);
+  await add('ls_billing0001', proxyId, 1000, 5000);
+  await add('ls_billing0002', proxyId, 3000, 8000);
+  await add('ls_billing0003', proxyId, 10000, 12000);
+  await add('ls_billing0004', null, 0, 1000);
+  const bill = async (from: number, to: number) => (await json(admin(`/billing?user_id=${billId}&from=${from}&to=${to}`)))[0];
+  const all = await bill(0, 20000);
+  assert.equal(all.ms, 7000 + 2000 + 1000);
+  assert.equal(all.leases, 4);
+  assert.deepEqual(all.proxies.map((p: any) => [p.id, p.ms, p.leases]), [[proxyId, 9000, 3], [null, 1000, 1]]);
+  assert.equal((await bill(4000, 11000)).ms, 4000 + 1000);
+  assert.equal(await bill(20000, 30000), undefined);
+  assert.equal((await admin('/billing?from=10&to=5')).status, 400);
+  const ended = await json(admin(`/leases?state=ended&user_id=${userId}`));
+  assert.deepEqual([...new Set(ended.map((l: any) => l.end_reason))], ['revoked']);
+});
+
 test('proxy check measures speed and location through HTTP and SOCKS5 proxies, and grades failures', async () => {
   // Stand-ins for the speed and location services (plain HTTP so the test needs no certificates).
   const target = createServer((req, res) => {
