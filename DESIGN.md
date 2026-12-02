@@ -6,7 +6,7 @@ The central server for anti_bot_browser. It does three jobs:
 2. **Proxy provider**: imports upstream proxies (Webshare or added by hand), leases each one to exactly one user, and **relays** all traffic through its own SOCKS5 server, so upstream logins never leave the server.
 3. **Usage ledger**: records who used what (lease time, bytes, tokens), for pay-as-you-go billing.
 
-Status: phases 1 (identity) and 2 (leasing) are built. Decisions made: relay through the server; proxies are for customers only, and the gateway calls Gemini directly (the old outbound proxy routing was removed). Open items are marked **(default)** and can be changed.
+Status: phases 1 (identity), 2 (leasing), 3 (relay) and 5 (anti_bot_browser client) are built, plus proxy sources, automatic folders, health checks and accounts-per-proxy sharing within one user. Phase 4 (ledger and billing) is skipped for now. Decisions made: relay through the server; proxies are for customers only, and the gateway calls Gemini directly (the old outbound proxy routing was removed). Open items are marked **(default)** and can be changed.
 
 ---
 
@@ -78,13 +78,13 @@ Filters: country/region asked for, protocol support, healthy, not cooling, not b
 
 ## 4. The relay
 
-- A Node process (`src/relay/`) that speaks **SOCKS5 with username/password auth** (RFC 1929).
-  - username = `lease id` (`ls_…`), password = lease secret (random, stored hashed).
-- On connect: look up the lease in an in-memory cache. On a cache miss, read Postgres. Revocations arrive through `LISTEN/NOTIFY`, close live sockets within about a second, and fail closed.
-- Upstream dialing: an HTTP `CONNECT` to a Webshare or manual HTTP proxy, or SOCKS5 to a SOCKS upstream.
-- **Metering:** count bytes in and out per lease in memory and write them to `gkr_usage_proxy` every 30 s, and on disconnect.
-- Per-lease limits (optional): max concurrent connections, bandwidth cap, and a block on destination ports such as 25 (SMTP), to protect upstream accounts.
-- **UDP:** phase 1 supports TCP only (`CONNECT`). DNS works through `socks5h` / remote resolution. Chrome falls back from QUIC to TCP. `UDP ASSOCIATE` can come later if needed.
+- Built: `src/relay.ts` (`LeaseRelay`), run by `npm run relay` (`src/relayMain.ts`) or inside `npm run dev` when `RELAY_LISTEN` is set. It speaks **SOCKS5 with username/password auth** (RFC 1929) and nothing else.
+  - username = `lease id` (`ls_…`), password = lease secret (random, stored hashed; compared in constant time).
+- On connect: the lease is read from Postgres (cached 10 s). It must be active, and its proxy, source and user enabled.
+- Revocation: every 5 s the relay re-checks the leases that have open connections and closes those that ended or whose proxy, source or user was turned off. (Polling instead of `LISTEN/NOTIFY`, so it also works through Supabase's transaction pooler.)
+- Upstream dialing: an HTTP `CONNECT` to a Webshare or manual HTTP proxy, or SOCKS5 to a SOCKS upstream (shared with the proxy check, `openTunnel`).
+- Per-lease limit: at most 256 open connections. Not built yet: byte metering (phase 4), bandwidth caps, destination port blocks.
+- **UDP:** TCP only (`CONNECT`). DNS works through `socks5h` / remote resolution. Chrome falls back from QUIC to TCP. `UDP ASSOCIATE` can come later if needed.
 - **Relay pinning:** a lease always uses the same relay port and upstream, so the exit IP stays fixed for the profile.
 
 Exposure: one public port, such as `:1080`. Rate-limit failed authentication by source IP.
@@ -155,10 +155,12 @@ Admin API (`ADMIN_TOKEN`): users, enrollment codes, devices (revoke), proxy sour
 
 ## 8. Changes in anti_bot_browser
 
-- Settings: "Central server" URL and an enrollment code. It stores the device token.
-- `proxy_service.py`: a new source kind `central`. "Assign proxy to profile" calls `POST /api/proxies/leases` and writes the returned relay host, port, user and pass into the existing proxy record. The containers stay the same.
-- Release and replace actions call the matching lease endpoints. Local Webshare import is turned off when central mode is on.
-- AI settings: `base_url` and the device token (already supported).
+Built:
+- **Settings → Central server**: server address and an enrollment code. The backend (`backend/services/central_server.py`) saves the device token in `data/central_server.json` (owner-only) and never shows it, except to "Use the server for Gemini", which sets the AI gateway address and makes the device token the only key.
+- **Proxy source provider `central`** (SOCKS5 only, no pasting). **Get proxies** leases N proxies (optionally one country); each lease becomes one pool entry: relay host and port, username = lease id, password = lease secret. The app's own pool logic then gives entries to accounts (with its Accounts per proxy), so containers and phones are unchanged.
+- Leases are pool slots, not accounts: the server's `profile_id` is a generated `slot-…`. The server's admin sees which user and PC holds each proxy; the app shows which account uses each entry.
+- **Sync** marks entries whose lease the server ended (`lease_ended`: Poor proxy, no new account may take it) and adds back active leases of this PC that are missing locally. **Deleting** an entry gives its lease back.
+- Entries share the relay's host and port, so the app matches them on host, port and username.
 
 ---
 
@@ -166,9 +168,9 @@ Admin API (`ADMIN_TOKEN`): users, enrollment codes, devices (revoke), proxy sour
 
 1. **Identity**: users, devices, enrollment. Device tokens accepted by the Gemini gateway. Usage per user and device.
 2. **Leasing**: lease tables, exclusive-lease API, cooling, admin views. No relay yet; the server can hand out upstream logins for testing.
-3. **Relay**: SOCKS5 server, lease auth, LISTEN/NOTIFY revocation, byte metering, Docker Compose for the VPS.
-4. **Ledger and billing**: prices, ledger entries, per-user limits and balance checks.
-5. **Client**: central mode in anti_bot_browser.
+3. **Relay** (built): SOCKS5 server, lease auth, revocation by polling. Not yet: byte metering, Docker Compose.
+4. **Ledger and billing** (skipped for now): prices, ledger entries, per-user limits and balance checks.
+5. **Client** (built): central mode in anti_bot_browser.
 
 ## Open questions
 - Billing unit and prices (the ledger supports all three; we just pick).

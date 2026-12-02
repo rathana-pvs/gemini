@@ -10,6 +10,7 @@
   "scripts": {
     "setup": "node scripts/init-env.mjs",
     "dev": "tsx watch --env-file-if-exists=.env src/dev.ts",
+    "relay": "tsx --env-file-if-exists=.env src/relayMain.ts",
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "db:setup": "tsx --env-file-if-exists=.env scripts/db-setup.ts",

@@ -78,6 +78,38 @@ export const ADMIN_PAGE = String.raw`<!doctype html>
   .menu-list button.danger { color:var(--bad) }
   .menu-list hr { border:0; border-top:1px solid var(--line); margin:4px 2px }
   td.who { min-width:170px }
+  .px-layout { display:grid; grid-template-columns:250px minmax(0, 1fr); gap:20px; align-items:start }
+  .px-main { display:grid; gap:14px; min-width:0 }
+  .px-title { font-size:17px; margin:0 }
+  .tree { padding:10px 8px; position:sticky; top:90px }
+  .tree-head { display:flex; align-items:center; justify-content:space-between; padding:2px 8px 8px; font-size:11px; text-transform:uppercase; letter-spacing:.06em; color:var(--faint) }
+  .tree-row { display:flex; align-items:center; gap:2px; border-radius:7px }
+  .tree-row:hover { background:var(--sunk) }
+  .tree-row.active { background:var(--accent-soft) }
+  .tree-row.active .tree-label { color:var(--accent); font-weight:600 }
+  .tree-row.child { padding-left:16px }
+  .tree-caret, .tree-caret-pad { width:20px; flex:none; text-align:center; color:var(--faint) }
+  .tree-caret { background:none; border:0; cursor:pointer; padding:6px 0; font-size:11px }
+  .tree-label { flex:1; min-width:0; display:flex; align-items:center; gap:8px; background:none; border:0; cursor:pointer; padding:6px 6px 6px 0; text-align:left }
+  .tree-name { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap }
+  .tree-label .count { font-size:12px; color:var(--muted); font-variant-numeric:tabular-nums }
+  .tree-menu summary { border:0; background:none; padding:2px 7px; color:var(--muted) }
+  .tree-note { font-size:12px; color:var(--faint); margin:12px 8px 4px }
+  .src-icon { width:18px; height:18px; border-radius:5px; display:grid; place-items:center; font-size:10px; font-weight:700; flex:none; background:var(--sunk); color:var(--muted) }
+  .src-icon.webshare { background:var(--ok-soft); color:var(--ok) }
+  .folder-dot { width:8px; height:8px; border-radius:50%; display:inline-block; flex:none; background:var(--faint) }
+  .folder-dot.used { background:var(--info) } .folder-dot.available { background:var(--ok) } .folder-dot.poor { background:var(--warn) }
+  .stat-line { display:flex; gap:18px; flex-wrap:wrap; font-size:13.5px }
+  .stat-link { background:none; border:0; padding:0; cursor:pointer; color:var(--muted) }
+  .stat-link b { color:var(--fg); font-variant-numeric:tabular-nums }
+  .ok-text, .ok-text b { color:var(--ok) } .info-text, .info-text b { color:var(--info) } .warn-text, .warn-text b { color:var(--warn) } .bad-text { color:var(--bad) }
+  .toolbar.grow { flex:1 } input.grow { flex:1; min-width:200px }
+  .px-table td.pick, .px-table th.pick { width:34px; padding-right:0 }
+  .px-table tr.selected td { background:var(--accent-soft) }
+  .group-row td { background:var(--sunk); padding-top:8px; padding-bottom:8px }
+  .group-toggle { background:none; border:0; cursor:pointer; display:inline-flex; align-items:center; gap:8px; padding:0 }
+  .bulk-bar { display:flex; gap:8px; align-items:center; padding:10px 14px; border-bottom:1px solid var(--line); background:var(--accent-soft) }
+  @media (max-width: 1100px) { .px-layout { grid-template-columns:1fr } .tree { position:static } }
 
   /* stats */
   .stats { display:grid; grid-template-columns:repeat(auto-fill, minmax(180px, 1fr)); gap:14px }
@@ -309,7 +341,6 @@ const PAGES = [
   { id: 'users', label: 'Users & devices', group: 'Customers' },
   { id: 'proxies', label: 'Proxies', group: 'Proxy provider' },
   { id: 'leases', label: 'Leases', group: 'Proxy provider' },
-  { id: 'sources', label: 'Sources', group: 'Proxy provider' },
 ];
 const state = { counts: {}, proxyFilter: 'all', proxySearch: '', leaseTab: 'active', leaseUser: '', deviceUser: '', usageDay: '' };
 const current = () => { const id = location.hash.slice(1); return PAGES.some((p) => p.id === id) ? id : 'overview'; };
@@ -325,8 +356,8 @@ function renderNav() {
 }
 window.addEventListener('hashchange', () => render());
 
-const card = (title, desc, actions, body) => '<section class="card"><div class="card-head"><h2>' + esc(title) +
-  (desc ? '<p>' + desc + '</p>' : '') + '</h2>' + (actions || '') + '</div>' + body + '</section>';
+const card = (title, desc, actions, body) => '<section class="card">' + (title || desc || actions ? '<div class="card-head">' +
+  (title || desc ? '<h2>' + esc(title) + (desc ? '<p>' + desc + '</p>' : '') + '</h2>' : '') + (actions || '') + '</div>' : '') + body + '</section>';
 const table = (head, rows) => '<div class="table-wrap"><table><thead><tr>' + head.map((h) => {
   const [label, cls] = Array.isArray(h) ? h : [h, ''];
   return '<th' + (cls ? ' class="' + cls + '"' : '') + '>' + label + '</th>';
@@ -351,12 +382,6 @@ const btn = (label, onclick, cls) => '<button class="btn sm' + (cls ? ' ' + cls 
 
 // ---- data helpers -------------------------------------------------------------
 const keyStatus = { active: ['ok', 'active'], cooling: ['warn', 'cooling'], exhausted: ['warn', 'daily quota used'], breaker_open: ['warn', 'breaker open'], invalid: ['bad', 'invalid'], disabled: ['plain', 'paused'] };
-function proxyStatus(p) {
-  if (!p.enabled) return ['plain', 'disabled'];
-  if (p.holder) return ['info', 'leased'];
-  if (p.leaseCoolingUntil > Date.now()) return ['warn', 'resting ' + dur(p.leaseCoolingUntil - Date.now())];
-  return ['ok', 'free'];
-}
 const online = (d) => d.enabled && Date.now() - d.last_seen_at < 5 * 60000;
 
 // ---- pages ---------------------------------------------------------------------
@@ -366,20 +391,21 @@ pages.overview = async () => {
   const [keys, users, devices, proxyData, leases, usage] = await Promise.all([api('/keys'), api('/users'), api('/devices'), api('/proxies'), api('/leases?state=active'), api('/usage')]);
   const proxies = proxyData.proxies;
   const req = keys.reduce((a, k) => a + k.today.requests, 0), tok = keys.reduce((a, k) => a + k.today.tokens, 0);
-  const free = proxies.filter((p) => proxyStatus(p)[1] === 'free').length;
+  const free = proxies.filter((p) => p.folder === 'available' && !p.resting).length;
   const stats = [
     ['Requests today', fmt(req), fmt(tok) + ' tokens'],
     ['Gemini keys working', keys.filter((k) => k.status === 'active').length + ' / ' + keys.length, 'others resting or off'],
     ['Users', users.filter((u) => u.enabled).length, users.length + ' in total'],
     ['Devices online', devices.filter(online).length, devices.length + ' enrolled'],
-    ['Proxies leased', leases.length, proxies.length + ' in the pool'],
+    ['Proxies in use', proxyData.totals.used, leases.length + ' profiles on them'],
     ['Free proxies', free, 'ready to lease'],
   ];
   const attention = [];
   for (const k of keys) if (k.status === 'invalid') attention.push([pill('bad', 'key'), 'Key ' + esc(k.label || '#' + k.id) + ' is invalid: ' + esc(k.invalidReason || ''), '#keys']);
   if (keys.length && !keys.some((k) => k.status === 'active')) attention.push([pill('bad', 'keys'), 'No Gemini key can take requests right now.', '#keys']);
   if (!keys.length) attention.push([pill('warn', 'setup'), 'Add Gemini keys so devices can use AI.', '#keys']);
-  if (!free) attention.push([pill('warn', 'proxies'), 'No free proxies. New lease requests will fail until you add or import more.', '#sources']);
+  if (!free) attention.push([pill('warn', 'proxies'), 'No free proxies. New lease requests will fail until you add or import more.', '#proxies']);
+  if (proxyData.totals.poor) attention.push([pill('warn', 'proxies'), proxyData.totals.poor + ' proxies are in Poor proxy.', '#proxies']);
   const topUsers = (usage.byUser || []).slice(0, 6);
   return '<div class="stats">' + stats.map(([l, v, h]) => '<div class="card stat"><div class="label">' + l + '</div><div class="value">' + v + '</div><div class="hint">' + h + '</div></div>').join('') + '</div>' +
     '<div class="grid-2">' +
@@ -541,55 +567,276 @@ function editDevice(id) {
 const toggleDevice = (id, enabled) => run(() => api('/devices/' + id, { method: 'PATCH', body: { enabled } }), enabled ? 'Device enabled' : 'Device disabled');
 const removeDevice = (id) => confirmAction('Remove this device?', 'Its token stops working and the PC has to enroll again. Its leases stay with the user.', 'Remove device', () => api('/devices/' + id, { method: 'DELETE' }));
 
-let proxyCache = [];
-pages.proxies = async () => {
-  const data = await api('/proxies');
-  const proxies = proxyCache = data.proxies;
-  state.counts.proxies = proxies.length;
-  $('topActions').innerHTML = '<button class="btn" onclick="location.hash=&quot;sources&quot;">Import</button><button class="btn primary" onclick="addProxy()">Add proxy</button>';
-  const filters = [['all', 'All'], ['free', 'Free'], ['leased', 'Leased'], ['resting', 'Resting'], ['disabled', 'Disabled']];
-  const q = state.proxySearch.toLowerCase();
-  const shown = proxies.filter((p) => {
-    const s = proxyStatus(p)[1];
-    if (state.proxyFilter !== 'all' && !s.startsWith(state.proxyFilter)) return false;
-    if (!q) return true;
-    return [p.label, p.origin, p.countryCode, p.holder && p.holder.user.name, p.holder && p.holder.profileId].some((v) => String(v || '').toLowerCase().includes(q));
-  });
-  const count = (f) => f === 'all' ? proxies.length : proxies.filter((p) => proxyStatus(p)[1].startsWith(f)).length;
-  const tools = '<div class="toolbar"><div class="seg">' + filters.map(([f, l]) => '<button aria-pressed="' + (state.proxyFilter === f) + '" onclick="state.proxyFilter=&quot;' + f + '&quot;; render()">' + l + ' <span class="faint">' + count(f) + '</span></button>').join('') + '</div>' +
-    '<input type="search" placeholder="Search label, country, user…" aria-label="Search proxies" value="' + esc(state.proxySearch) + '" oninput="state.proxySearch=this.value; clearTimeout(window.st); window.st=setTimeout(render, 250)"></div>';
-  const rows = shown.map((p) => {
-    const [kind, text] = proxyStatus(p);
-    const holder = p.holder ? '<b>' + esc(p.holder.user.name) + '</b><span class="sub">' + esc(p.holder.device ? p.holder.device.name : 'no device') + ' · profile ' + esc(p.holder.profileId || '—') + '</span>' : '<span class="faint">—</span>';
-    return '<tr><td><b>' + esc(p.label || 'Proxy #' + p.id) + '</b><span class="sub mono">' + esc(p.origin) + '</span></td><td>' + cc(p.countryCode) + '</td>' +
-      '<td>' + pill(kind, text) + '</td><td class="who">' + holder + '</td><td class="num">' + p.priority + '</td>' +
-      '<td>' + acts([btn('Edit', 'editProxy(' + p.id + ')')], [...(p.holder ? [['Lease history', "openLease('" + p.holder.leaseId + "')"], ['Revoke lease', "revokeLease('" + p.holder.leaseId + "')", 'danger'], null] : []),
-        [p.enabled ? 'Disable' : 'Enable', 'toggleProxy(' + p.id + ',' + !p.enabled + ')'], ['Delete', 'deleteProxy(' + p.id + ')', 'danger']]) + '</td></tr>';
-  }).join('');
-  return '<p class="page-intro">Every proxy belongs to at most one user at a time. A released proxy rests before anyone else can lease it, so it never passes straight from one customer to the next.</p>' +
-    card('Proxy pool', '', tools, table(['Proxy', 'Country', 'Status', 'Held by', ['Priority', 'num'], ''], rows || emptyRow(6, proxies.length ? 'No proxies match.' : 'No proxies yet. Add one, or import from a source.')));
-};
-const proxyFields = (p = {}) => [[{ name: 'label', label: 'Label', value: p.label, maxlength: 100 }, { name: 'country', label: 'Country code', value: p.countryCode || '', placeholder: 'US', maxlength: 2 }, { name: 'priority', label: 'Priority', type: 'number', value: p.priority ?? 0 }]];
-function addProxy() {
-  openForm({ title: 'Add a proxy', submit: 'Add proxy',
-    rows: [[{ name: 'url', label: 'Proxy URL', type: 'password', required: true, mono: true, autocomplete: 'new-password', placeholder: 'http://user:pass@host:port', help: 'HTTP or HTTPS. Stored encrypted; only host and port are shown.' }], ...proxyFields()],
-    onSubmit: async (v) => { await api('/proxies', { method: 'POST', body: { url: v.url.trim(), label: v.label.trim(), priority: Number(v.priority || 0), country: v.country.trim() || null } }); toast('Proxy added'); } });
+// ---- proxies (sources tree, automatic folders, checks) ----------------------
+const FOLDERS = [['used', 'Used'], ['available', 'Available'], ['poor', 'Poor proxy']];
+const GRADES = { good: ['ok', 'good'], slow: ['warn', 'slow'], timeout: ['bad', 'timed out'], dead: ['bad', 'dead'], untested: ['plain', 'not checked'] };
+let px = { proxies: [], sources: [], totals: {}, accountsPerProxy: 1, check: { running: false } };
+let pxSelected = new Set();
+let pxCollapsed = new Set();
+let pxExpanded = new Set();
+let pxPoll = null;
+Object.assign(state, { pxSource: null, pxFolder: null, pxSearch: '', pxLocation: '' });
+
+function pxScope() {
+  const source = state.pxSource == null ? null : px.sources.find((s) => s.id === state.pxSource) || null;
+  if (state.pxSource != null && !source) state.pxSource = null;
+  return { source, folder: state.pxFolder };
 }
-function editProxy(id) {
-  const p = proxyCache.find((x) => x.id === id); if (!p) return;
-  openForm({ title: 'Edit proxy', rows: proxyFields(p), onSubmit: async (v) => {
-    await api('/proxies/' + id, { method: 'PATCH', body: { label: v.label.trim(), priority: Number(v.priority || 0), country: v.country.trim() || null } }); toast('Proxy saved');
+function pxVisible() {
+  const q = state.pxSearch.toLowerCase();
+  return px.proxies.filter((p) => {
+    if (state.pxSource != null && (!p.source || p.source.id !== state.pxSource)) return false;
+    if (state.pxFolder && p.folder !== state.pxFolder) return false;
+    if (state.pxLocation) {
+      const loc = (p.countryCode || '') + '|' + ((p.health && p.health.city) || '');
+      if (state.pxLocation.includes('|') ? loc !== state.pxLocation : (p.countryCode || '') !== state.pxLocation) return false;
+    }
+    if (!q) return true;
+    const h = p.health || {};
+    return [p.label, p.origin, p.source && p.source.name, p.countryCode, h.city, h.timezone, h.exit_ip, p.holder && p.holder.user.name,
+      ...(p.holder ? p.holder.profiles.map((x) => x.profileId + ' ' + (x.device ? x.device.name : '')) : [])]
+      .some((v) => String(v || '').toLowerCase().includes(q));
+  });
+}
+const treeItem = (label, count, active, onclick, opts = {}) =>
+  '<div class="tree-row' + (active ? ' active' : '') + (opts.child ? ' child' : '') + '">' +
+  (opts.toggle !== undefined ? '<button class="tree-caret" aria-label="' + (opts.open ? 'Collapse' : 'Expand') + '" onclick="' + esc(opts.toggle) + '">' + (opts.open ? '▾' : '▸') + '</button>' : '<span class="tree-caret-pad"></span>') +
+  '<button class="tree-label" onclick="' + esc(onclick) + '">' + (opts.icon || '') + '<span class="tree-name">' + esc(label) + '</span><span class="count">' + count + '</span></button>' +
+  (opts.menu || '') + '</div>';
+function pxTree() {
+  const all = state.pxSource == null;
+  let html = '<div class="tree-head"><span>Sources</span><button class="btn ghost sm" title="Add a source" aria-label="Add a source" onclick="addSource()">+</button></div>';
+  html += treeItem('All proxies', px.totals.total || 0, all && !state.pxFolder, 'pxGo(null, null)', { toggle: 'pxToggle(0)', open: !pxExpanded.has(0) });
+  if (!pxExpanded.has(0)) for (const [f, l] of FOLDERS) html += treeItem(l, px.totals[f] || 0, all && state.pxFolder === f, "pxGo(null, '" + f + "')", { child: true, icon: '<span class="folder-dot ' + f + '"></span>' });
+  for (const s of px.sources) {
+    const open = pxExpanded.has(s.id);
+    const menu = '<details class="menu tree-menu"><summary aria-label="Source actions">⋯</summary><div class="menu-list">' +
+      (s.provider === 'webshare' ? '<button onclick="this.closest(&quot;details&quot;).open=false; syncSource(' + s.id + ')">Sync from Webshare</button>' : '<button onclick="this.closest(&quot;details&quot;).open=false; importInto(' + s.id + ')">Paste proxies</button>') +
+      '<button onclick="this.closest(&quot;details&quot;).open=false; checkScope({ sourceId: ' + s.id + ' })">Check this source</button>' +
+      '<button onclick="this.closest(&quot;details&quot;).open=false; editSource(' + s.id + ')">Settings</button><hr>' +
+      '<button class="danger" onclick="this.closest(&quot;details&quot;).open=false; removeSource(' + s.id + ')">Delete source</button></div></details>';
+    const icon = '<span class="src-icon ' + s.provider + '" title="' + (s.provider === 'webshare' ? 'Webshare' : 'Manual') + '">' + (s.provider === 'webshare' ? 'W' : 'M') + '</span>';
+    html += treeItem(s.name + (s.enabled ? '' : ' (off)'), s.counts.total, state.pxSource === s.id && !state.pxFolder, 'pxGo(' + s.id + ', null)', { toggle: 'pxToggle(' + s.id + ')', open, icon, menu });
+    if (open) for (const [f, l] of FOLDERS) html += treeItem(l, s.counts[f], state.pxSource === s.id && state.pxFolder === f, 'pxGo(' + s.id + ", '" + f + "')", { child: true, icon: '<span class="folder-dot ' + f + '"></span>' });
+  }
+  return html + '<p class="tree-note">Folders update automatically from assignments and speed checks.</p>';
+}
+function pxGo(source, folder) { state.pxSource = source; state.pxFolder = folder; pxSelected.clear(); render(); }
+function pxToggle(id) { pxExpanded.has(id) ? pxExpanded.delete(id) : pxExpanded.add(id); render(); }
+function pxFold(f) { pxCollapsed.has(f) ? pxCollapsed.delete(f) : pxCollapsed.add(f); render(); }
+function pxPick(id, on) { on ? pxSelected.add(id) : pxSelected.delete(id); render(); }
+function pxPickAll(on, ids) { for (const id of ids) on ? pxSelected.add(id) : pxSelected.delete(id); render(); }
+
+function latencyCell(p) {
+  const ms = p.health && p.health.connect_ms;
+  if (ms == null) return '<span class="faint">—</span>';
+  return '<span class="' + (ms > 1500 ? 'bad-text' : ms > 600 ? 'warn-text' : '') + '">' + fmt(ms) + ' ms</span>';
+}
+function qualityCell(p) {
+  const [kind, text] = GRADES[p.grade] || GRADES.untested;
+  const h = p.health;
+  let sub = '';
+  if (h) {
+    const speed = (v) => v == null ? '—' : v.toFixed(v < 10 ? 1 : 0);
+    sub = (h.download_mbps != null || h.upload_mbps != null ? '↓ ' + speed(h.download_mbps) + ' · ↑ ' + speed(h.upload_mbps) + ' Mbps · ' : '') + ago(h.checked_at);
+    if (h.error && (p.grade === 'dead' || p.grade === 'timeout')) sub = esc(h.error) + ' · ' + ago(h.checked_at);
+  }
+  return pill(kind, text) + (sub ? '<span class="sub">' + sub + '</span>' : '');
+}
+function assignmentCell(p) {
+  if (p.missingSince) return pill('bad', 'removed by provider') + '<span class="sub">since ' + esc(ago(p.missingSince)) + '</span>';
+  if (!p.enabled) return pill('plain', 'disabled');
+  if (!p.holder) return p.resting ? pill('warn', 'resting ' + dur(p.leaseCoolingUntil - Date.now())) + '<span class="sub">until another user can take it</span>' : '<span class="faint">Free</span>';
+  const n = p.holder.profiles.length;
+  return '<b>' + esc(p.holder.user.name) + '</b> <span class="faint small">' + n + '/' + p.accountsPerProxy + '</span>' +
+    p.holder.profiles.map((h) => '<span class="sub">' + esc(h.device ? h.device.name : 'no device') + ' · ' + esc(h.profileId || '—') + '</span>').join('');
+}
+function locationCell(p) {
+  const h = p.health || {};
+  if (!p.countryCode && !h.city) return '<span class="faint">Unknown</span>' + (h.exit_ip ? '<span class="sub mono">' + esc(h.exit_ip) + '</span>' : '');
+  return cc(p.countryCode) + (h.city ? ' ' + esc(h.city) : '') + '<span class="sub">' + esc(h.timezone || '') + (h.exit_ip ? (h.timezone ? ' · ' : '') + '<span class="mono">' + esc(h.exit_ip) + '</span>' : '') + '</span>';
+}
+function proxyRow(p) {
+  const more = [['Check now', 'checkOne(' + p.id + ')'], ['Edit', 'editProxy(' + p.id + ')']];
+  if (p.holder) {
+    more.push(null);
+    for (const h of p.holder.profiles) more.push(['History · ' + (h.profileId || h.leaseId), "openLease('" + h.leaseId + "')"]);
+    more.push(['Revoke all leases', 'revokeProxy(' + p.id + ')', 'danger']);
+  }
+  more.push(null, [p.enabled ? 'Disable' : 'Enable', 'toggleProxy(' + p.id + ',' + !p.enabled + ')'], ['Delete', 'deleteProxy(' + p.id + ')', 'danger']);
+  return '<tr' + (pxSelected.has(p.id) ? ' class="selected"' : '') + '><td class="pick"><input type="checkbox" aria-label="Select proxy" ' + (pxSelected.has(p.id) ? 'checked ' : '') + 'onchange="pxPick(' + p.id + ', this.checked)"></td>' +
+    '<td><span class="mono">' + esc(p.origin.replace(/^[a-z0-9]+:\/\//, '')) + '</span><span class="sub">' + esc(p.origin.split(':')[0]) + ' · ' + esc(p.source ? p.source.name : 'no source') + (p.label ? ' · ' + esc(p.label) : '') + '</span></td>' +
+    '<td>' + locationCell(p) + '</td><td class="who">' + assignmentCell(p) + '</td><td class="nowrap">' + latencyCell(p) + '</td><td>' + qualityCell(p) + '</td>' +
+    '<td>' + acts([btn('Check', 'checkOne(' + p.id + ')')], more) + '</td></tr>';
+}
+
+pages.proxies = async () => {
+  px = await api('/proxies');
+  state.counts.proxies = px.totals.total;
+  const { source, folder } = pxScope();
+  const shown = pxVisible();
+  const scoped = px.proxies.filter((p) => state.pxSource == null || (p.source && p.source.id === state.pxSource));
+  const t = source ? source.counts : px.totals;
+  const running = px.check && px.check.running;
+  if (running && !pxPoll) pxPoll = setInterval(async () => {
+    const st = await api('/proxies/check').catch(() => ({ running: false }));
+    const el = $('checkProgress');
+    if (el && st.running) el.textContent = 'Checking ' + st.done + ' / ' + st.total + '…';
+    if (!st.running) { clearInterval(pxPoll); pxPoll = null; toast('Proxy check finished'); render(); }
+  }, 2000);
+  const limits = Array.from({ length: 10 }, (_, i) => i + 1);
+  $('topActions').innerHTML =
+    '<label class="toolbar small muted" title="How many profiles of one user may share a proxy. A source can override it.">Default accounts per proxy <select onchange="setAccountsPerProxy(this.value)">' +
+    limits.map((n) => '<option' + (n === px.accountsPerProxy ? ' selected' : '') + '>' + n + '</option>').join('') + '</select></label>' +
+    (running ? '<span class="pill info" id="checkProgress">Checking ' + px.check.done + ' / ' + px.check.total + '…</span>'
+      : '<button class="btn" onclick="checkScope()">Check proxies</button>') +
+    (source && source.provider === 'webshare' ? '<button class="btn" onclick="syncSource(' + source.id + ')">Sync from Webshare</button>' : '') +
+    '<button class="btn primary" onclick="importProxies()">Import proxies</button>';
+
+  const stat = (n, label, f, cls) => '<button class="stat-link ' + (cls || '') + '" onclick="' + esc(f === undefined ? '' : 'pxGo(state.pxSource, ' + (f ? "'" + f + "'" : 'null') + ')') + '"><b>' + fmt(n) + '</b> ' + label + '</button>';
+  const stats = '<div class="stat-line">' + stat(t.total, 'total', null) + stat(t.available, 'available', 'available', 'ok-text') + stat(t.used, 'used', 'used', 'info-text') +
+    '<span class="stat-link info-text"><b>' + fmt(t.room) + '</b> with room for another account</span>' + stat(t.poor, 'poor', 'poor', 'warn-text') + '</div>';
+
+  const locations = new Map();
+  for (const p of scoped) {
+    if (p.countryCode) locations.set(p.countryCode, p.countryCode);
+    if (p.countryCode && p.health && p.health.city) locations.set(p.countryCode + '|' + p.health.city, p.countryCode + ' · ' + p.health.city);
+  }
+  const locOptions = [...locations.entries()].sort((a, b) => a[0].localeCompare(b[0]));
+  const filters = '<div class="toolbar grow"><input type="search" class="grow" placeholder="Search host, source, location, user or profile…" aria-label="Search proxies" value="' + esc(state.pxSearch) + '" oninput="state.pxSearch=this.value; clearTimeout(window.st); window.st=setTimeout(render, 250)">' +
+    '<select aria-label="Folder" onchange="pxGo(state.pxSource, this.value || null)"><option value="">All proxies</option>' + FOLDERS.map(([f, l]) => '<option value="' + f + '"' + (folder === f ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
+    '<select aria-label="Location" onchange="state.pxLocation=this.value; render()"><option value="">All locations</option>' + locOptions.map(([v, l]) => '<option value="' + esc(v) + '"' + (state.pxLocation === v ? ' selected' : '') + '>' + esc(l) + '</option>').join('') + '</select></div>';
+
+  const picked = [...pxSelected].filter((id) => px.proxies.some((p) => p.id === id));
+  const bulk = picked.length ? '<div class="bulk-bar"><b>' + picked.length + ' selected</b><button class="btn sm" onclick="checkScope({ ids: [...pxSelected] })">Check</button>' +
+    '<button class="btn sm" onclick="bulkProxies(&quot;enable&quot;)">Enable</button><button class="btn sm" onclick="bulkProxies(&quot;disable&quot;)">Disable</button>' +
+    '<button class="btn sm danger" onclick="bulkProxies(&quot;delete&quot;)">Delete</button><button class="btn ghost sm" onclick="pxSelected.clear(); render()">Clear</button></div>' : '';
+
+  let rows = '';
+  for (const [f, l] of FOLDERS) {
+    if (folder && folder !== f) continue;
+    const group = shown.filter((p) => p.folder === f);
+    if (!group.length) continue;
+    const ids = group.map((p) => p.id), allPicked = ids.every((id) => pxSelected.has(id));
+    rows += '<tr class="group-row"><td class="pick"><input type="checkbox" aria-label="Select all in ' + l + '"' + (allPicked ? ' checked' : '') + ' onchange="pxPickAll(this.checked, [' + ids.join(',') + '])"></td>' +
+      '<td colspan="5"><button class="group-toggle" onclick="pxFold(&quot;' + f + '&quot;)">' + (pxCollapsed.has(f) ? '▸' : '▾') + ' <span class="folder-dot ' + f + '"></span><b>' + l + '</b> <span class="muted">' + group.length + ' proxies</span></button></td>' +
+      '<td><div class="actions"><button class="btn ghost sm" onclick="checkScope({ ids: [' + ids.join(',') + '] })">Check folder</button></div></td></tr>';
+    if (!pxCollapsed.has(f)) rows += group.map(proxyRow).join('');
+  }
+  const head = '<div class="table-wrap"><table class="px-table"><thead><tr><th class="pick"></th><th>Proxy</th><th>Location / timezone</th><th>Assignment</th><th>Latency</th><th>Quality</th><th class="num">Actions</th></tr></thead><tbody>' +
+    (rows || emptyRow(7, px.proxies.length ? 'No proxies match.' : 'No proxies yet. Add a source with + and import its proxies.')) + '</tbody></table></div>';
+
+  const title = source ? esc(source.name) : 'All proxies';
+  const subtitle = source ? (source.provider === 'webshare' ? 'Webshare · ' + source.protocol + ' · key …' + esc(source.last4 || '') + (source.lastSyncAt ? ' · synced ' + esc(ago(source.lastSyncAt)) : ' · never synced') : 'Manual · ' + source.protocol) +
+    ' · ' + (source.accountsPerProxy == null ? 'default accounts per proxy (' + px.accountsPerProxy + ')' : source.accountsPerProxy + ' accounts per proxy')
+    : 'Proxies your users connect through, from every source.';
+  return '<div class="px-layout"><aside class="card tree">' + pxTree() + '</aside><div class="px-main">' +
+    '<div><h2 class="px-title">' + title + '</h2><p class="muted" style="margin:2px 0 10px">' + subtitle + '</p>' + stats +
+    '<p class="faint small" style="margin:8px 0 0">A proxy belongs to one user at a time; up to the accounts-per-proxy limit of that user’s profiles share it. Proxies move to Poor proxy when they can’t connect, a speed test times out, or the provider drops them. Speeds under 1 Mbps show as slow but stay in Available.</p></div>' +
+    card('', '', filters, bulk + head) + '</div></div>';
+};
+
+async function setAccountsPerProxy(value) {
+  await run(() => api('/proxies/settings', { method: 'PATCH', body: { accountsPerProxy: Number(value) } }), 'Default accounts per proxy: ' + value);
+}
+async function checkScope(scope) {
+  const body = scope || (pxSelected.size ? { ids: [...pxSelected] } : { ...(state.pxSource != null ? { sourceId: state.pxSource } : {}), ...(state.pxFolder ? { folder: state.pxFolder } : {}) });
+  await run(async () => { const r = await api('/proxies/check', { method: 'POST', body }); toast('Checking ' + r.check.total + ' proxies…'); });
+}
+async function checkOne(id) {
+  toast('Checking proxy…');
+  await run(async () => {
+    const h = await api('/proxies/' + id + '/check', { method: 'POST' });
+    toast('Check done: ' + (GRADES[h.grade] || GRADES.untested)[1] + (h.error && h.grade !== 'good' && h.grade !== 'slow' ? ' (' + h.error + ')' : ''), h.grade === 'dead' || h.grade === 'timeout');
+  });
+}
+async function bulkProxies(action) {
+  const ids = [...pxSelected];
+  const go = async () => { const r = await api('/proxies/bulk', { method: 'POST', body: { ids, action } }); pxSelected.clear(); toast(r.changed + ' proxies ' + action + 'd' + (r.revokedLeases ? ', ' + r.revokedLeases + ' leases ended' : '')); };
+  if (action === 'enable') return run(go);
+  confirmAction((action === 'delete' ? 'Delete ' : 'Disable ') + ids.length + ' proxies?', 'Anyone holding them loses the lease.' + (action === 'delete' ? ' This can’t be undone.' : ''), action === 'delete' ? 'Delete' : 'Disable', go);
+}
+const sourceFields = (s) => [
+  [{ name: 'name', label: 'Name', required: true, maxlength: 60, value: s ? s.name : '', placeholder: 'e.g. Webshare residential' }],
+  ...(s ? [] : [[{ name: 'provider', label: 'Provider', type: 'select', value: 'webshare', options: [['webshare', 'Webshare (sync with API key)'], ['manual', 'Manual (paste proxies)']] }]]),
+  [{ name: 'protocol', label: 'Protocol', type: 'select', value: s ? s.protocol : 'http', options: [['http', 'HTTP'], ['socks5', 'SOCKS5']], help: 'Webshare proxies speak both; pasted lines without a scheme use this.' },
+   { name: 'accountsPerProxy', label: 'Accounts per proxy', type: 'select', value: s && s.accountsPerProxy != null ? String(s.accountsPerProxy) : '', options: [['', 'Use default'], ...Array.from({ length: 10 }, (_, i) => [String(i + 1), String(i + 1)])] }],
+  ...(!s || s.provider === 'webshare' ? [[{ name: 'apiKey', label: 'Webshare API key', type: 'password', mono: true, autocomplete: 'new-password', placeholder: s ? 'Leave blank to keep the current key' : 'Only for Webshare sources', help: 'Stored encrypted; shown only by its last four characters.' }]] : []),
+];
+function addSource() {
+  openForm({ title: 'Add a proxy source', submit: 'Add source', rows: sourceFields(), onSubmit: async (v) => {
+    const r = await api('/proxies/sources', { method: 'POST', body: { name: v.name.trim(), provider: v.provider, protocol: v.protocol, accountsPerProxy: v.accountsPerProxy ? Number(v.accountsPerProxy) : null, apiKey: v.apiKey ? v.apiKey.trim() : undefined } });
+    state.pxSource = r.id; state.pxFolder = null; pxExpanded.add(r.id);
+    toast('Source added');
+    setTimeout(() => v.provider === 'webshare' ? syncSource(r.id) : importInto(r.id), 50);
   } });
 }
+function editSource(id) {
+  const s = px.sources.find((x) => x.id === id); if (!s) return;
+  openForm({ title: 'Source settings', rows: [...sourceFields(s), [{ name: 'enabled', label: 'Status', type: 'select', value: String(s.enabled), options: [['true', 'Enabled: its proxies can be leased'], ['false', 'Disabled: no new leases or syncs']] }]],
+    onSubmit: async (v) => {
+      const body = { name: v.name.trim(), protocol: v.protocol, accountsPerProxy: v.accountsPerProxy ? Number(v.accountsPerProxy) : null, enabled: v.enabled === 'true' };
+      if (v.apiKey && v.apiKey.trim()) body.apiKey = v.apiKey.trim();
+      await api('/proxies/sources/' + id, { method: 'PATCH', body }); toast('Source saved');
+    } });
+}
+function removeSource(id) {
+  const s = px.sources.find((x) => x.id === id); if (!s) return;
+  confirmAction('Delete ' + s.name + '?', 'This deletes the source and its ' + s.counts.total + ' proxies' + (s.counts.used ? ', and ends the leases on ' + s.counts.used + ' of them' : '') + '. This can’t be undone.', 'Delete source', async () => {
+    await api('/proxies/sources/' + id, { method: 'DELETE' }); if (state.pxSource === id) state.pxSource = null;
+  });
+}
+async function syncSource(id) {
+  toast('Syncing from Webshare…');
+  await run(async () => {
+    const r = await api('/proxies/sources/' + id + '/sync', { method: 'POST' });
+    if (!r.found) return toast('Webshare listed no working proxies on this account’s default plan.', true);
+    toast('Synced ' + r.found + ' proxies' + (r.mode === 'backbone' ? ' (backbone, via p.webshare.io)' : '') + ': ' + r.added + ' new' + (r.missing ? ', ' + r.missing + ' no longer listed' : ''));
+  });
+}
+function importInto(id) {
+  const s = px.sources.find((x) => x.id === id) || { name: 'this source', protocol: 'http' };
+  openForm({ title: 'Paste proxies into ' + s.name, submit: 'Import',
+    text: 'One per line: <span class="mono">host:port:user:pass</span>, <span class="mono">user:pass@host:port</span>, <span class="mono">host:port</span>, or a full URL. Lines without a scheme use ' + esc(s.protocol) + '.',
+    rows: [[{ name: 'text', label: 'Proxies', type: 'textarea', mono: true, required: true }], [{ name: 'country', label: 'Country code (optional)', maxlength: 2, placeholder: 'Filled in by the check if empty' }]],
+    onSubmit: async (v) => {
+      const r = await api('/proxies/sources/' + id + '/import', { method: 'POST', body: { text: v.text, country: v.country.trim() || undefined } });
+      toast('Imported ' + r.added + (r.alreadyPresent ? ', ' + r.alreadyPresent + ' already saved' : '') + (r.invalid ? ', ' + r.invalid + ' lines not understood' : ''));
+    } });
+}
+function importProxies() {
+  const { source } = pxScope();
+  if (source) return source.provider === 'webshare' ? syncSource(source.id) : importInto(source.id);
+  if (!px.sources.length) return addSource();
+  openForm({ title: 'Import proxies', submit: 'Continue', text: 'Choose where the proxies go. Webshare sources sync from their account; manual sources take pasted proxies.',
+    fields: [{ name: 'source', label: 'Source', type: 'select', value: String(px.sources[0].id), options: [...px.sources.map((s) => [String(s.id), s.name + ' (' + (s.provider === 'webshare' ? 'Webshare' : 'manual') + ')']), ['new', 'New source…']] }],
+    onSubmit: async (v) => {
+      if (v.source === 'new') return void setTimeout(addSource, 50);
+      const s = px.sources.find((x) => String(x.id) === v.source);
+      setTimeout(() => s.provider === 'webshare' ? syncSource(s.id) : importInto(s.id), 50);
+    } });
+}
+function editProxy(id) {
+  const p = px.proxies.find((x) => x.id === id); if (!p) return;
+  openForm({ title: 'Edit proxy', text: '<span class="mono">' + esc(p.origin) + '</span>',
+    rows: [[{ name: 'label', label: 'Label', value: p.label, maxlength: 100 }, { name: 'country', label: 'Country code', value: p.countryCode || '', maxlength: 2 }, { name: 'priority', label: 'Priority', type: 'number', value: p.priority, help: 'Higher is leased first.' }]],
+    onSubmit: async (v) => { await api('/proxies/' + id, { method: 'PATCH', body: { label: v.label.trim(), priority: Number(v.priority || 0), country: v.country.trim() || null } }); toast('Proxy saved'); } });
+}
 function toggleProxy(id, enabled) {
-  const p = proxyCache.find((x) => x.id === id);
+  const p = px.proxies.find((x) => x.id === id);
   const action = () => api('/proxies/' + id, { method: 'PATCH', body: { enabled } });
-  if (!enabled && p && p.holder) return confirmAction('Disable this proxy?', esc(p.holder.user.name) + ' is using it. Disabling it ends their lease.', 'Disable and end lease', action);
+  if (!enabled && p && p.holder) return confirmAction('Disable this proxy?', esc(p.holder.user.name) + ' is using it on ' + p.holder.profiles.length + ' profile(s). Disabling it ends those leases.', 'Disable and end leases', action);
   run(action, enabled ? 'Proxy enabled' : 'Proxy disabled');
 }
 function deleteProxy(id) {
-  const p = proxyCache.find((x) => x.id === id);
-  confirmAction('Delete this proxy?', (p && p.holder ? esc(p.holder.user.name) + ' is using it; their lease ends. ' : '') + 'This can’t be undone.', 'Delete proxy', () => api('/proxies/' + id, { method: 'DELETE' }));
+  const p = px.proxies.find((x) => x.id === id);
+  confirmAction('Delete this proxy?', (p && p.holder ? esc(p.holder.user.name) + ' is using it; their leases end. ' : '') + 'This can’t be undone.', 'Delete proxy', () => api('/proxies/' + id, { method: 'DELETE' }));
+}
+function revokeProxy(id) {
+  const p = px.proxies.find((x) => x.id === id); if (!p || !p.holder) return;
+  confirmAction('Revoke ' + p.holder.profiles.length + ' lease(s)?', esc(p.holder.user.name) + ' loses this proxy on every profile. It rests before another user can lease it.', 'Revoke', async () => {
+    for (const h of p.holder.profiles) await api('/leases/' + h.leaseId + '/revoke', { method: 'POST', body: {} });
+  });
 }
 
 pages.leases = async () => {
@@ -629,43 +876,6 @@ function revokeLease(id) {
     onSubmit: async (v) => { await api('/leases/' + id + '/revoke', { method: 'POST', body: { note: v.note.trim() } }); toast('Lease revoked'); } });
 }
 
-let sourceCache = [];
-pages.sources = async () => {
-  const data = await api('/proxies');
-  const accounts = sourceCache = data.webshareAccounts || [];
-  $('topActions').innerHTML = '<button class="btn primary" onclick="addSource()">Add Webshare account</button>';
-  const rows = accounts.map((a) => '<tr><td><b>' + esc(a.label || 'Account #' + a.id) + '</b></td><td class="mono">…' + esc(a.last4) + '</td>' +
-    '<td>' + (a.enabled ? pill('ok', 'enabled') : pill('plain', 'disabled')) + '</td>' +
-    '<td>' + acts([a.enabled ? btn('Import proxies', 'importFrom(' + a.id + ', this)') : ''], [['Edit', 'editSource(' + a.id + ')'],
-      [a.enabled ? 'Disable' : 'Enable', 'toggleSource(' + a.id + ',' + !a.enabled + ')'], null, ['Remove', 'removeSource(' + a.id + ')', 'danger']]) + '</td></tr>').join('');
-  return '<p class="page-intro">Where proxies come from. Imports add new proxies to the pool and skip ones already there. You can also add proxies one by one under Proxies.</p>' +
-    card('Webshare accounts', 'API keys are stored encrypted and shown by their last four characters.', data.webshareConfigured ? btn('Import from server account', 'importFrom(undefined, this)') : '',
-      table(['Account', 'API key', 'Status', ''], rows || emptyRow(4, 'No Webshare accounts yet.')));
-};
-const sourceFields = (a) => [[{ name: 'label', label: 'Label', maxlength: 100, value: a && a.label }],
-  [{ name: 'apiKey', label: 'Webshare API key', type: 'password', mono: true, autocomplete: 'new-password', required: !a, placeholder: a ? 'Leave blank to keep the current key' : '' }]];
-function addSource() {
-  openForm({ title: 'Add Webshare account', submit: 'Add account', rows: sourceFields(), onSubmit: async (v) => {
-    await api('/proxies/webshare/accounts', { method: 'POST', body: { label: v.label.trim(), apiKey: v.apiKey.trim() } }); toast('Account added. Choose Import proxies to load its list.');
-  } });
-}
-function editSource(id) {
-  const a = sourceCache.find((x) => x.id === id); if (!a) return;
-  openForm({ title: 'Edit Webshare account', rows: sourceFields(a), onSubmit: async (v) => {
-    const body = { label: v.label.trim() }; if (v.apiKey.trim()) body.apiKey = v.apiKey.trim();
-    await api('/proxies/webshare/accounts/' + id, { method: 'PATCH', body }); toast('Account saved');
-  } });
-}
-const toggleSource = (id, enabled) => run(() => api('/proxies/webshare/accounts/' + id, { method: 'PATCH', body: { enabled } }));
-const removeSource = (id) => confirmAction('Remove this Webshare account?', 'Its API key is deleted. Proxies already imported stay in the pool.', 'Remove account', () => api('/proxies/webshare/accounts/' + id, { method: 'DELETE' }));
-async function importFrom(accountId, button) {
-  button.disabled = true; button.textContent = 'Importing…';
-  await run(async () => {
-    const r = await api('/proxies/import/webshare', { method: 'POST', body: accountId === undefined ? undefined : { accountId } });
-    toast('Imported ' + r.added + ' proxies' + (r.alreadyPresent ? ', ' + r.alreadyPresent + ' already in the pool' : ''));
-  });
-}
-
 // ---- render loop -------------------------------------------------------------
 let rendering = false;
 async function render() {
@@ -683,7 +893,7 @@ async function render() {
 async function loadCounts() {
   try {
     const [keys, users, proxies, leases, clients] = await Promise.all([api('/keys'), api('/users'), api('/proxies'), api('/leases?state=active'), api('/clients')]);
-    Object.assign(state.counts, { keys: keys.length, users: users.length, proxies: proxies.proxies.length, leases: leases.length, tokens: clients.length });
+    Object.assign(state.counts, { keys: keys.length, users: users.length, proxies: proxies.totals.total, leases: leases.length, tokens: clients.length });
     renderNav();
   } catch {}
 }

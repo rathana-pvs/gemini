@@ -11,6 +11,7 @@ import type { UserDirectory } from './users.js';
 import { userAdmin } from './userAdmin.js';
 import type { LeaseStore } from './leases.js';
 import { leaseAdmin } from './leaseAdmin.js';
+import type { ProxyChecker } from './proxyCheck.js';
 
 interface Deps {
   cfg: Config;
@@ -19,9 +20,10 @@ interface Deps {
   pool: ProxyPool;
   users: UserDirectory;
   leases: LeaseStore;
+  checker: ProxyChecker;
 }
 
-export function adminRoutes({ cfg, store, clients, pool, users, leases }: Deps) {
+export function adminRoutes({ cfg, store, clients, pool, users, leases, checker }: Deps) {
   const r = new Hono();
 
   r.get('/', (c) => c.html(ADMIN_PAGE));
@@ -35,7 +37,7 @@ export function adminRoutes({ cfg, store, clients, pool, users, leases }: Deps) 
 
   r.route('/api', userAdmin(users, leases));
   r.route('/api/leases', leaseAdmin(leases));
-  r.route('/api/proxies', proxyAdmin(pool, leases, { webshareApiKey: cfg.webshareApiKey }));
+  r.route('/api/proxies', proxyAdmin(pool, leases, checker));
 
   // ---- keys ---------------------------------------------------------------
   r.get('/api/keys', async (c) => c.json(await store.snapshot()));

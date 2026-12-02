@@ -323,7 +323,7 @@ export class KeyStore {
       }
       const rows = await this.db.query<{ id: unknown }>(
         `insert into gkr_keys (label, key_enc, key_hash, key_last4, project, tier, priority, limits, enabled, created_at)
-         values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, $10)
+         values ($1, $2, $3, $4, $5, $6, $7, $8::text::jsonb, $9, $10)
          on conflict (key_hash) do nothing returning id`,
         [
           it.label ?? '',
@@ -351,7 +351,7 @@ export class KeyStore {
          project  = case when $3::boolean then $4 else project end,
          tier     = coalesce($5, tier),
          priority = coalesce($6::int, priority),
-         limits   = coalesce($7::jsonb, limits),
+         limits   = coalesce($7::text::jsonb, limits),
          enabled  = coalesce($8::boolean, enabled),
          -- re-enabling clears an "invalid" mark and the breaker
          invalid_reason = case when $8::boolean is true then null else invalid_reason end,

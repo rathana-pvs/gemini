@@ -1,7 +1,10 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { connect as netConnect, createServer as createTcpServer, type AddressInfo, type Socket } from 'node:net';
+import { checkProxy } from '../src/proxyCheck.js';
+import { LeaseRelay } from '../src/relay.js';
+import { Vault } from '../src/crypto.js';
 import { createGateway } from '../src/gateway.js';
 import { pgliteDb } from '../src/pglite.js';
 import { SCHEMA } from '../src/schema.js';
@@ -99,7 +102,7 @@ before(async () => {
   // TEST_DATABASE_URL runs the suite against a real Postgres through postgres.js (the production driver).
   if (process.env.TEST_DATABASE_URL) {
     db = pgDb(process.env.TEST_DATABASE_URL);
-    await db.exec('drop table if exists gkr_keys, gkr_clients, gkr_model_state, gkr_events, gkr_usage, gkr_proxies, gkr_webshare_accounts, gkr_settings, gkr_lease_events, gkr_leases, gkr_enrollments, gkr_devices, gkr_users cascade');
+    await db.exec('drop table if exists gkr_keys, gkr_clients, gkr_model_state, gkr_events, gkr_usage, gkr_proxies, gkr_webshare_accounts, gkr_settings, gkr_lease_events, gkr_leases, gkr_enrollments, gkr_devices, gkr_users, gkr_proxy_sources cascade');
   } else {
     db = await pgliteDb();
   }
@@ -271,7 +274,7 @@ test('client tokens can be shown again and regenerated', async () => {
 test('stores proxies encrypted and never returns their credentials', async () => {
   const url = '/admin/api/proxies';
   assert.equal((await gw.app.request(url)).status, 401);
-  assert.equal((await admin('/proxies', { method: 'POST', body: JSON.stringify({ url: 'socks5://h:1' }) })).status, 400);
+  assert.equal((await admin('/proxies', { method: 'POST', body: JSON.stringify({ url: 'ftp://h:1' }) })).status, 400);
   const added = await admin('/proxies', { method: 'POST', body: JSON.stringify({ url: 'http://tester:p%40ss@127.0.0.1:7999', label: 'secret-test', priority: 3 }) });
   assert.equal(added.status, 201, await added.text());
   assert.equal((await admin('/proxies', { method: 'POST', body: JSON.stringify({ url: 'http://tester:p%40ss@127.0.0.1:7999' }) })).status, 409);
@@ -284,103 +287,132 @@ test('stores proxies encrypted and never returns their credentials', async () =>
   assert.equal((await admin('/proxies/' + proxy.id, { method: 'DELETE' })).status, 200);
 });
 
-test('imports Webshare direct proxies from each page without exporting credentials or duplicating entries', async () => {
-  const cfg = loadConfig({
-    MASTER_KEY: 'master-key-for-tests-123', ADMIN_TOKEN: ADMIN, WEBSHARE_API_KEY: 'webshare-test-key',
-  });
-  const app = createGateway(cfg, db).app;
-  const originalFetch = globalThis.fetch;
+const json = async (res: Response | Promise<Response>) => (await res).json() as Promise<any>;
+const post = (path: string, body: unknown) => admin(path, { method: 'POST', body: JSON.stringify(body) });
+const webshareSource = async (name: string, apiKey: string, extra: Record<string, unknown> = {}) =>
+  (await json(post('/proxies/sources', { name, provider: 'webshare', apiKey, ...extra }))).id as number;
+const withFetch = async (fake: typeof fetch, run: () => Promise<void>) => {
+  const original = globalThis.fetch;
+  globalThis.fetch = fake;
+  try { await run(); } finally { globalThis.fetch = original; }
+};
+
+test('Webshare sources sync every page, never expose keys or logins, and mark proxies the plan dropped', async () => {
+  const id = await webshareSource('Main Webshare', 'webshare-test-key');
   const pages: string[] = [];
-  globalThis.fetch = async (input, init) => {
+  let listed = ['1', '2'];
+  await withFetch(async (input, init) => {
     const url = new URL(String(input));
-    assert.equal(url.origin, 'https://proxy.webshare.io');
-    assert.equal(url.pathname, '/api/v2/proxy/list/');
+    assert.equal(url.origin + url.pathname, 'https://proxy.webshare.io/api/v2/proxy/list/');
     assert.equal(url.searchParams.get('mode'), 'direct');
     assert.equal(new Headers(init?.headers).get('authorization'), 'Token webshare-test-key');
     const page = url.searchParams.get('page')!;
     pages.push(page);
-    return Response.json({
-      next: page === '1' ? 'next-page' : null,
-      results: [{
-        proxy_address: '192.0.2.' + page, port: 8080, valid: true,
-        username: 'test-user', password: 'test/password', country_code: 'US',
-      }],
-    });
-  };
-  const headers = { authorization: 'Bearer ' + ADMIN };
-  const path = '/admin/api/proxies';
-  try {
-    assert.deepEqual(await (await app.request(path + '/import/webshare', { method: 'POST', headers })).json(),
-      { added: 2, alreadyPresent: 0 });
-    assert.deepEqual(await (await app.request(path + '/import/webshare', { method: 'POST', headers })).json(),
-      { added: 0, alreadyPresent: 2 });
+    const results = listed.includes(page) ? [{ proxy_address: '192.0.2.' + page, port: 8080, valid: true, username: 'test-user', password: 'test/password', country_code: 'US' }] : [];
+    return Response.json({ next: page === '1' ? 'next-page' : null, results });
+  }, async () => {
+    assert.deepEqual(await json(post(`/proxies/sources/${id}/sync`, {})), { added: 2, alreadyPresent: 0, found: 2, missing: 0, mode: 'direct' });
+    assert.deepEqual(await json(post(`/proxies/sources/${id}/sync`, {})), { added: 0, alreadyPresent: 2, found: 2, missing: 0, mode: 'direct' });
     assert.deepEqual(pages, ['1', '2', '1', '2']);
-    const listing = await (await app.request(path, { headers })).text();
-    assert.match(listing, /Webshare US/);
-    assert.doesNotMatch(listing, /test-user|test\/password|webshare-test-key/);
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
+    // The plan dropped one proxy: it is marked missing and moves to Poor proxy.
+    listed = ['1'];
+    assert.equal((await json(post(`/proxies/sources/${id}/sync`, {}))).missing, 1);
+  });
+  const listing = await (await admin('/proxies')).text();
+  assert.doesNotMatch(listing, /test-user|test\/password|webshare-test-key|key_enc|url_enc/);
+  const data = JSON.parse(listing);
+  const mine = data.proxies.filter((p: any) => p.source?.id === id);
+  assert.deepEqual(mine.map((p: any) => [p.origin, p.countryCode, p.folder]).sort(),
+    [['http://192.0.2.1:8080', 'US', 'available'], ['http://192.0.2.2:8080', 'US', 'poor']]);
+  const source = data.sources.find((s: any) => s.id === id);
+  assert.equal(source.last4, '-key');
+  assert.deepEqual(source.counts, { total: 2, used: 0, available: 1, poor: 1, room: 0 });
+  assert.equal((await post(`/proxies/sources/${id}/import`, { text: '1.2.3.4:80' })).status, 400, 'provider sources do not take pasted proxies');
 });
 
-test('admin manages multiple encrypted Webshare accounts and imports using the selected key', async () => {
-  const path = '/proxies/webshare/accounts';
-  const add = (label: string, apiKey: string) => admin(path, { method: 'POST', body: JSON.stringify({ label, apiKey }) });
-  const patch = (id: number, body: unknown) => admin(path + '/' + id, { method: 'PATCH', body: JSON.stringify(body) });
-  const importAccount = (accountId: unknown) => admin('/proxies/import/webshare', { method: 'POST', body: JSON.stringify({ accountId }) });
-  assert.equal((await gw.app.request('/admin/api' + path, { method: 'POST', body: '{}' })).status, 401);
-  assert.equal((await add('invalid', 'has spaces here')).status, 400);
-  const first = await add('First account', 'webshare-account-first');
-  assert.equal(first.status, 201);
-  const a = (await first.json() as any).id;
-  const second = await add('Second account', 'webshare-account-second');
-  assert.equal(second.status, 201);
-  const b = (await second.json() as any).id;
-  assert.equal((await add('Duplicate', 'webshare-account-first')).status, 409);
-  assert.equal((await patch(a, { apiKey: 'webshare-account-second' })).status, 409);
+test('falls back to backbone mode for rotating and residential Webshare plans', async () => {
+  // HTTP on port 80: URL drops the default port, and the proxy must still import (as http://p.webshare.io:80).
+  const httpSource = await webshareSource('Residential HTTP', 'webshare-backbone-http');
+  await withFetch(async (input) => Response.json({ next: null, results: new URL(String(input)).searchParams.get('mode') === 'direct' ? []
+    : [{ proxy_address: null, port: 80, valid: true, username: 'httpuser-1', password: 'pw', country_code: 'US' }] }), async () => {
+    assert.deepEqual(await json(post(`/proxies/sources/${httpSource}/sync`, {})), { added: 1, alreadyPresent: 0, found: 1, missing: 0, mode: 'backbone' });
+  });
+  assert.equal((await json(admin('/proxies'))).proxies.find((p: any) => p.source?.id === httpSource).origin, 'http://p.webshare.io:80');
+  const id = await webshareSource('Residential', 'webshare-backbone-key', { protocol: 'socks5' });
+  const modes: string[] = [];
+  let directStatus = 200;
+  await withFetch(async (input) => {
+    const mode = new URL(String(input)).searchParams.get('mode')!;
+    modes.push(mode);
+    if (mode === 'direct') return directStatus === 200 ? Response.json({ next: null, results: [] }) : Response.json({}, { status: directStatus });
+    return Response.json({ next: null, results: [
+      // Residential plans leave proxy_address empty; every backbone proxy is reached through p.webshare.io.
+      { proxy_address: null, port: 80, valid: true, username: 'bbuser-1', password: 'pw', country_code: 'gb' },
+      { proxy_address: '198.51.100.7', port: 80, valid: true, username: 'bbuser-2', password: 'pw', country_code: 'FR' },
+      { proxy_address: null, port: 80, valid: false, username: 'bbuser-3', password: 'pw' },
+    ] });
+  }, async () => {
+    const sync = () => post(`/proxies/sources/${id}/sync`, {});
+    assert.deepEqual(await json(sync()), { added: 2, alreadyPresent: 0, found: 2, missing: 0, mode: 'backbone' });
+    assert.deepEqual(modes, ['direct', 'backbone']);
+    directStatus = 400; // the plan refuses direct mode
+    assert.deepEqual(await json(sync()), { added: 0, alreadyPresent: 2, found: 2, missing: 0, mode: 'backbone' });
+    directStatus = 401; // other errors are reported, not hidden by the fallback
+    const denied = await sync();
+    assert.equal(denied.status, 502);
+    assert.match(await denied.text(), /HTTP 401/);
+  });
+  const proxies = (await json(admin('/proxies'))).proxies.filter((p: any) => p.source?.id === id);
+  assert.deepEqual(proxies.map((p: any) => [p.origin, p.countryCode]).sort(), [['socks5://p.webshare.io:80', 'FR'], ['socks5://p.webshare.io:80', 'GB']]);
+});
 
-  const stored = await db.query('select key_enc from gkr_webshare_accounts');
-  for (const row of stored) assert.doesNotMatch(row.key_enc, /webshare-account/);
-  // A fresh gateway instance must use the persisted accounts, without env keys.
-  const fresh = createGateway(loadConfig({ MASTER_KEY: 'master-key-for-tests-123', ADMIN_TOKEN: ADMIN }), db);
-  const listing = await (await fresh.app.request('/admin/api/proxies', { headers: { authorization: 'Bearer ' + ADMIN } })).text();
-  assert.doesNotMatch(listing, /webshare-account-first|webshare-account-second|key_enc|key_hash/);
-  assert.equal(JSON.parse(listing).webshareAccounts.length, 2);
-
-  const originalFetch = globalThis.fetch;
+test('sources: settings, secret keys, pasted proxy formats, and deleting a source', async () => {
+  assert.equal((await gw.app.request('/admin/api/proxies/sources', { method: 'POST', body: '{}' })).status, 401);
+  assert.equal((await post('/proxies/sources', { name: 'x', provider: 'other' })).status, 400);
+  assert.equal((await post('/proxies/sources', { name: 'x', provider: 'webshare' })).status, 400, 'Webshare needs a key');
+  assert.equal((await post('/proxies/sources', { name: 'x', provider: 'manual', accountsPerProxy: 99 })).status, 400);
+  const a = await webshareSource('Account A', 'webshare-account-first');
+  assert.equal((await post('/proxies/sources', { name: 'Dup', provider: 'webshare', apiKey: 'webshare-account-first' })).status, 409);
+  const stored = await db.query('select key_enc from gkr_proxy_sources where id = $1', [a]);
+  assert.doesNotMatch(stored[0].key_enc, /webshare-account/);
+  // A disabled source cannot sync; a replaced key is used on the next sync.
+  const patch = (id: number, b: unknown) => admin('/proxies/sources/' + id, { method: 'PATCH', body: JSON.stringify(b) });
+  assert.equal((await patch(a, { enabled: false })).status, 200);
+  assert.equal((await post(`/proxies/sources/${a}/sync`, {})).status, 400);
+  assert.equal((await patch(a, { enabled: true, apiKey: 'webshare-account-replaced', accountsPerProxy: 3 })).status, 200);
   const used: string[] = [];
-  globalThis.fetch = async (_input, init) => {
-    const auth = new Headers(init?.headers).get('authorization')!;
-    used.push(auth);
-    const last = auth.includes('second') ? '22' : '21';
-    return Response.json({ next: null, results: [{
-      proxy_address: '192.0.2.' + last, port: 8080, valid: true,
-      username: 'multi-user', password: 'multi-password', country_code: 'US',
-    }] });
-  };
-  try {
-    assert.deepEqual(await (await importAccount(a)).json(), { added: 1, alreadyPresent: 0 });
-    assert.deepEqual(await (await importAccount(b)).json(), { added: 1, alreadyPresent: 0 });
-    assert.deepEqual(await (await importAccount(a)).json(), { added: 0, alreadyPresent: 1 });
-    assert.equal((await importAccount('not-an-id')).status, 400);
-    assert.equal((await importAccount(999999)).status, 404);
-    assert.equal((await patch(a, { enabled: false })).status, 200);
-    assert.equal((await importAccount(a)).status, 404);
-    assert.equal(used.length, 3);
-    assert.equal((await patch(a, { enabled: true, label: 'Renamed', apiKey: 'webshare-account-replaced' })).status, 200);
-    await importAccount(a);
-    assert.deepEqual(used, ['Token webshare-account-first', 'Token webshare-account-second', 'Token webshare-account-first', 'Token webshare-account-replaced']);
-    globalThis.fetch = async () => new Response('', { status: 401 });
-    assert.deepEqual(await (await importAccount(b)).json(), { error: 'Webshare returned HTTP 401' });
-  } finally {
-    globalThis.fetch = originalFetch;
-  }
-  assert.equal((await admin(path + '/' + a, { method: 'DELETE' })).status, 200);
-  assert.equal((await importAccount(a)).status, 404);
-  assert.equal((await admin(path + '/' + b, { method: 'DELETE' })).status, 200);
-  const remaining = await (await admin('/proxies')).json() as any;
-  assert.equal(remaining.webshareAccounts.length, 0);
-  assert.ok(remaining.proxies.some((p: any) => p.origin === 'http://192.0.2.21:8080'));
+  await withFetch(async (_i, init) => { used.push(new Headers(init?.headers).get('authorization')!); return Response.json({ next: null, results: [] }); },
+    async () => { await post(`/proxies/sources/${a}/sync`, {}); });
+  assert.ok(used.every((u) => u === 'Token webshare-account-replaced'));
+
+  const manual = (await json(post('/proxies/sources', { name: 'cheep_proxy', provider: 'manual', protocol: 'socks5' }))).id;
+  const pasted = await json(post(`/proxies/sources/${manual}/import`, { country: 'th', text: [
+    '203.0.113.1:1080:user1:pa:ss',       // not host:port:user:pass (5 parts): invalid
+    '203.0.113.2:1080:user2:pass2',
+    'user3:pass3@203.0.113.3:1080',
+    'http://user4:pass4@203.0.113.4:3128',
+    '203.0.113.5:1080',
+    '# a comment', '', 'not a proxy',
+  ].join('\n') }));
+  assert.deepEqual(pasted, { added: 4, alreadyPresent: 0, invalid: 2 });
+  const mine = (await json(admin('/proxies'))).proxies.filter((p: any) => p.source?.id === manual);
+  assert.deepEqual(mine.map((p: any) => p.origin).sort(),
+    ['http://203.0.113.4:3128', 'socks5://203.0.113.2:1080', 'socks5://203.0.113.3:1080', 'socks5://203.0.113.5:1080']);
+  assert.ok(mine.every((p: any) => p.countryCode === 'TH'));
+  assert.equal((await post(`/proxies/sources/${manual}/import`, { text: 'user3:pass3@203.0.113.3:1080' })).status, 200);
+
+  // Default accounts per proxy is a global setting.
+  assert.equal((await admin('/proxies/settings', { method: 'PATCH', body: JSON.stringify({ accountsPerProxy: 0 }) })).status, 400);
+  assert.equal((await admin('/proxies/settings', { method: 'PATCH', body: JSON.stringify({ accountsPerProxy: 2 }) })).status, 200);
+  assert.equal((await json(admin('/proxies'))).accountsPerProxy, 2);
+  const [setting] = await db.query("select jsonb_typeof(value) as t from gkr_settings where name = 'accounts_per_proxy'");
+  assert.equal(setting.t, 'number', 'saved as JSON, not as a JSON string');
+  await admin('/proxies/settings', { method: 'PATCH', body: JSON.stringify({ accountsPerProxy: 1 }) });
+
+  // Deleting a source deletes its proxies.
+  assert.equal((await admin('/proxies/sources/' + manual, { method: 'DELETE' })).status, 200);
+  assert.equal((await json(admin('/proxies'))).proxies.filter((p: any) => p.source?.id === manual).length, 0);
+  assert.equal((await admin('/proxies/sources/' + a, { method: 'DELETE' })).status, 200);
 });
 
 test('users enroll devices with one-time codes, and device tokens use the gateway', async () => {
@@ -518,7 +550,8 @@ test('proxy leases are exclusive to one user, cool down after release, and can m
 
   // The admin sees who holds each proxy; the outbound Gemini pool skips leased proxies.
   const jp = (await json(admin('/proxies'))).proxies.find((p: any) => p.label === 'jp-1');
-  assert.deepEqual(jp.holder, { leaseId: lease.id, profileId: '001', user: { id: a.userId, name: 'Alice' }, device: { id: a.deviceId, name: 'pc-a' } });
+  assert.deepEqual(jp.holder, { user: { id: a.userId, name: 'Alice' }, profiles: [{ leaseId: lease.id, profileId: '001', device: { id: a.deviceId, name: 'pc-a' } }] });
+  assert.equal(jp.folder, 'used');
   const active = await json(admin(`/leases?state=active&user_id=${a.userId}`));
   assert.deepEqual(active.map((l: any) => l.id), [lease.id]);
 
@@ -537,7 +570,7 @@ test('proxy leases are exclusive to one user, cool down after release, and can m
   assert.equal((await call(gw.app, b.token, 'POST', '/leases', { profile_id: '002', country: 'JP' })).status, 503);
   const back = await json(call(gw.app, a.token, 'POST', '/leases', { profile_id: '002', country: 'JP' }));
   assert.notEqual(back.id, lease.id);
-  assert.equal((await json(admin('/proxies'))).proxies.find((p: any) => p.label === 'jp-1').holder.leaseId, back.id);
+  assert.equal((await json(admin('/proxies'))).proxies.find((p: any) => p.label === 'jp-1').holder.profiles[0].leaseId, back.id);
 
   // Swap: with no other free JP proxy the old one is released; with one, the new lease uses it.
   assert.equal((await call(gw.app, a.token, 'POST', `/leases/${back.id}/swap`)).status, 503);
@@ -547,7 +580,7 @@ test('proxy leases are exclusive to one user, cool down after release, and can m
   assert.equal(swapped.status, 201);
   const swappedLease = (await swapped.json()) as any;
   assert.equal(swappedLease.profile_id, '002');
-  assert.equal((await json(admin('/proxies'))).proxies.find((p: any) => p.label === 'jp-2').holder.leaseId, swappedLease.id);
+  assert.equal((await json(admin('/proxies'))).proxies.find((p: any) => p.label === 'jp-2').holder.profiles[0].leaseId, swappedLease.id);
   const events = await json(admin(`/leases/${kept.id}/events`));
   assert.deepEqual(events.map((e: any) => e.kind), ['leased', 'released']);
   assert.equal(events[1].detail.reason, 'swapped');
@@ -577,4 +610,230 @@ test('proxy leases are exclusive to one user, cool down after release, and can m
   const nz = (await json(admin('/proxies'))).proxies.find((p: any) => p.label === 'nz-1');
   assert.equal(nz.holder, null);
   assert.ok(nz.leaseCoolingUntil > Date.now());
+});
+
+test('profiles of one user share a proxy up to the limit; another user never joins it', async () => {
+  const device = async (name: string, pc: string) => {
+    const { id } = await json(post('/users', { name }));
+    const { code } = await json(post(`/users/${id}/enrollments`, {}));
+    const res = await json(gw.app.request('/api/devices/enroll', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, pc_id: pc, name: pc }),
+    }));
+    return { userId: id as number, token: res.token as string };
+  };
+  const lease = (token: string, profile: string) => gw.app.request('/api/proxies/leases', {
+    method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: JSON.stringify({ profile_id: profile, country: 'KR' }),
+  });
+  const source = (await json(post('/proxies/sources', { name: 'Shared', provider: 'manual', accountsPerProxy: 2 }))).id;
+  await post(`/proxies/sources/${source}/import`, { country: 'KR', text: '198.51.100.31:8000\n198.51.100.32:8000' });
+  const carol = await device('Carol', 'pc-c');
+  const dan = await device('Dan', 'pc-d');
+
+  // Carol's first two profiles share one proxy, the third gets the second proxy.
+  const c1 = await json(lease(carol.token, 'p1'));
+  const c2 = await json(lease(carol.token, 'p2'));
+  const c3 = await json(lease(carol.token, 'p3'));
+  const byLease = async () => {
+    const proxies = (await json(admin('/proxies'))).proxies.filter((p: any) => p.source?.id === source);
+    return Object.fromEntries(proxies.flatMap((p: any) => (p.holder?.profiles ?? []).map((h: any) => [h.leaseId, p])));
+  };
+  // The schema runs on every start; it must not trip over proxies that several profiles share.
+  await db.exec(SCHEMA);
+  let held = await byLease();
+  assert.equal(held[c1.id].id, held[c2.id].id);
+  assert.notEqual(held[c3.id].id, held[c1.id].id);
+  assert.equal(held[c1.id].room, false);
+  assert.equal(held[c3.id].room, true, 'one place left');
+  // Dan gets nothing: both proxies belong to Carol, even though one has room.
+  assert.equal((await lease(dan.token, 'd1')).status, 503);
+  // Carol fills the room before anything else.
+  const c4 = await json(lease(carol.token, 'p4'));
+  held = await byLease();
+  assert.equal(held[c4.id].id, held[c3.id].id);
+
+  // When every profile leaves a proxy it rests, so Dan still can't take it yet.
+  for (const l of [c3, c4]) {
+    await gw.app.request(`/api/proxies/leases/${l.id}`, { method: 'DELETE', headers: { authorization: `Bearer ${carol.token}` } });
+  }
+  assert.equal((await lease(dan.token, 'd1')).status, 503);
+  // A proxy that failed its check is not leased.
+  const freed = (await json(admin('/proxies'))).proxies.find((p: any) => p.source?.id === source && !p.holder);
+  await db.query('update gkr_proxies set lease_cooling_until = 0 where id = $1', [freed.id]);
+  await db.query(`update gkr_proxies set health = '{"grade":"dead"}' where id = $1`, [freed.id]);
+  assert.equal((await lease(dan.token, 'd1')).status, 503);
+  assert.equal((await json(admin('/proxies'))).proxies.find((p: any) => p.id === freed.id).folder, 'poor');
+  await db.query(`update gkr_proxies set health = '{"grade":"slow"}' where id = $1`, [freed.id]);
+  assert.equal((await lease(dan.token, 'd1')).status, 201, 'slow proxies stay usable');
+  await admin('/proxies/sources/' + source, { method: 'DELETE' });
+});
+
+test('proxy check measures speed and location through HTTP and SOCKS5 proxies, and grades failures', async () => {
+  // Stand-ins for the speed and location services (plain HTTP so the test needs no certificates).
+  const target = createServer((req, res) => {
+    if (req.url === '/') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ip: '203.0.113.9', country_code: 'de', city: 'Berlin', timezone: { id: 'Europe/Berlin' } }));
+    if (req.url?.startsWith('/__down')) return res.writeHead(200, { 'content-length': '400000' }).end(Buffer.alloc(400_000));
+    if (req.url === '/__up') { req.resume(); req.on('end', () => res.writeHead(200).end('ok')); return; }
+    res.writeHead(404).end();
+  }).listen(0, '127.0.0.1');
+  await new Promise((r) => target.once('listening', r));
+  const targetPort = (target.address() as AddressInfo).port;
+  const sockets = new Set<Socket>();
+  const pipeTo = (client: Socket, head: Buffer, onOpen: () => void) => {
+    const upstreamSocket = netConnect(targetPort, '127.0.0.1', () => { onOpen(); if (head.length) upstreamSocket.write(head); upstreamSocket.pipe(client).pipe(upstreamSocket); });
+    sockets.add(upstreamSocket);
+    client.on('error', () => upstreamSocket.destroy()).on('close', () => upstreamSocket.destroy());
+    upstreamSocket.on('error', () => client.destroy());
+  };
+  const httpProxy = createServer().on('connect', (req, socket, head) => {
+    sockets.add(socket as Socket);
+    if (req.headers['proxy-authorization'] !== 'Basic ' + Buffer.from('u:p@ss').toString('base64')) return socket.end('HTTP/1.1 407 No\r\n\r\n');
+    pipeTo(socket as Socket, head, () => socket.write('HTTP/1.1 200 Connection Established\r\n\r\n'));
+  }).listen(0, '127.0.0.1');
+  const socksProxy = createTcpServer((socket) => {
+    sockets.add(socket);
+    let stage = 0;
+    socket.on('data', function onData(c) {
+      if (stage === 0) { socket.write(Buffer.from([5, 2])); stage = 1; return; }
+      if (stage === 1) {
+        const ulen = c[1], user = c.subarray(2, 2 + ulen).toString(), pass = c.subarray(3 + ulen, 3 + ulen + c[2 + ulen]).toString();
+        socket.write(Buffer.from([1, user === 'su' && pass === 'sp' ? 0 : 1])); stage = 2; return;
+      }
+      socket.off('data', onData);
+      pipeTo(socket, Buffer.alloc(0), () => socket.write(Buffer.from([5, 0, 0, 1, 127, 0, 0, 1, 0, 0])));
+    });
+  }).listen(0, '127.0.0.1');
+  await Promise.all([httpProxy, socksProxy].map((srv) => new Promise((r) => srv.once('listening', r))));
+  const targets = { speedHost: 'speed.test', geoHost: 'geo.test', port: targetPort, tls: false };
+  try {
+    for (const proxy of [`http://u:p%40ss@127.0.0.1:${(httpProxy.address() as AddressInfo).port}`, `socks5://su:sp@127.0.0.1:${(socksProxy.address() as AddressInfo).port}`]) {
+      const health = await checkProxy(new URL(proxy), targets);
+      assert.equal(health.reachable, true, proxy);
+      assert.equal(health.grade, 'good', proxy + ' ' + health.error);
+      assert.deepEqual([health.exit_ip, health.country_code, health.city, health.timezone], ['203.0.113.9', 'DE', 'Berlin', 'Europe/Berlin']);
+      assert.ok(health.download_mbps! > 1 && health.upload_mbps! > 1);
+      assert.ok(health.connect_ms! >= 0);
+    }
+    const wrongLogin = await checkProxy(new URL(`http://u:wrong@127.0.0.1:${(httpProxy.address() as AddressInfo).port}`), targets);
+    assert.deepEqual([wrongLogin.grade, wrongLogin.error], ['dead', 'The proxy rejected its username or password']);
+    const closed = createTcpServer().listen(0, '127.0.0.1');
+    await new Promise((r) => closed.once('listening', r));
+    const port = (closed.address() as AddressInfo).port;
+    closed.close();
+    assert.equal((await checkProxy(new URL(`socks5://127.0.0.1:${port}`), targets)).grade, 'dead');
+  } finally {
+    for (const sock of sockets) sock.destroy();
+    for (const srv of [target, httpProxy, socksProxy]) srv.close();
+  }
+});
+
+test('the SOCKS5 relay carries traffic only for active leases, through the hidden upstream proxy', async () => {
+  // Target: echoes what it receives. Upstream: an HTTP CONNECT proxy with a login, standing in for Webshare.
+  const target = createTcpServer((s) => s.on('error', () => {}).pipe(s)).listen(0, '127.0.0.1');
+  const seen: string[] = [];
+  const sockets = new Set<Socket>();
+  const upstreamProxy = createServer().on('connect', (req, socket, head) => {
+    sockets.add(socket as Socket);
+    socket.on('error', () => {});
+    if (req.headers['proxy-authorization'] !== 'Basic ' + Buffer.from('wu:wp').toString('base64')) return socket.end('HTTP/1.1 407 No\r\n\r\n');
+    seen.push(req.url ?? '');
+    const [host, port] = (req.url ?? '').split(':');
+    const out = netConnect(Number(port), host, () => {
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) out.write(head);
+      out.pipe(socket as Socket).pipe(out);
+    });
+    sockets.add(out);
+    out.on('error', () => socket.destroy());
+  }).listen(0, '127.0.0.1');
+  await Promise.all([target, upstreamProxy].map((srv) => new Promise((r) => srv.once('listening', r))));
+  const targetPort = (target.address() as AddressInfo).port;
+
+  const relay = new LeaseRelay(db, new Vault('master-key-for-tests-123'), { cacheMs: 0, recheckMs: 50 });
+  const { port: relayPort } = await relay.listen(0, '127.0.0.1');
+  const json = async (res: Response | Promise<Response>) => (await res).json() as Promise<any>;
+  const post = (path: string, body: unknown) => admin(path, { method: 'POST', body: JSON.stringify(body) });
+
+  /** A minimal SOCKS5 client: returns the open socket, or the failing stage and code. */
+  const socks = (user: string, pass: string, host: string, port: number) => new Promise<{ socket?: Socket; failed?: string }>((resolve) => {
+    const s = netConnect(relayPort, '127.0.0.1');
+    sockets.add(s);
+    let buf = Buffer.alloc(0), stage = 0;
+    s.on('error', () => resolve({ failed: 'error' }));
+    s.on('close', () => resolve({ failed: `closed at ${stage}` }));
+    s.on('data', function onData(c) {
+      buf = Buffer.concat([buf, c]);
+      if (stage === 0 && buf.length >= 2) {
+        if (buf[1] !== 2) return resolve({ failed: 'method' });
+        buf = buf.subarray(2); stage = 1;
+        const u = Buffer.from(user), p = Buffer.from(pass);
+        s.write(Buffer.concat([Buffer.from([1, u.length]), u, Buffer.from([p.length]), p]));
+      }
+      if (stage === 1 && buf.length >= 2) {
+        if (buf[1] !== 0) return resolve({ failed: 'auth' });
+        buf = buf.subarray(2); stage = 2;
+        const h = Buffer.from(host);
+        s.write(Buffer.concat([Buffer.from([5, 1, 0, 3, h.length]), h, Buffer.from([port >> 8, port & 255])]));
+      }
+      if (stage === 2 && buf.length >= 10) {
+        if (buf[1] !== 0) return resolve({ failed: `connect ${buf[1]}` });
+        s.off('data', onData); stage = 3;
+        resolve({ socket: s });
+      }
+    });
+    s.write(Buffer.from([5, 1, 2]));
+  });
+  const echo = (s: Socket, text: string) => new Promise<string>((resolve) => { s.once('data', (c) => resolve(c.toString())); s.write(text); });
+  const closed = (s: Socket) => new Promise<void>((resolve) => (s.destroyed ? resolve() : s.once('close', () => resolve())));
+
+  try {
+    const { id: userId } = await json(post('/users', { name: 'Relay user' }));
+    const { code } = await json(post(`/users/${userId}/enrollments`, {}));
+    const { token } = await json(gw.app.request('/api/devices/enroll', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, pc_id: 'pc-relay', name: 'pc-relay' }),
+    }));
+    const upstreamUrl = `http://wu:wp@127.0.0.1:${(upstreamProxy.address() as AddressInfo).port}`;
+    assert.equal((await post('/proxies', { url: upstreamUrl, label: 'relay-1', country: 'NL' })).status, 201);
+    const relayGw = createGateway(loadConfig({
+      MASTER_KEY: 'master-key-for-tests-123', ADMIN_TOKEN: ADMIN, LOG_REQUESTS: 'false', RELAY_HOST: '127.0.0.1', RELAY_PORT: String(relayPort),
+    }), db);
+    const lease = await json(relayGw.app.request('/api/proxies/leases', {
+      method: 'POST', headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' }, body: JSON.stringify({ profile_id: 'r1', country: 'NL' }),
+    }));
+    assert.equal(lease.upstream, undefined, 'devices never see the upstream proxy');
+    const { username, password } = lease.proxy;
+
+    // Wrong logins and unknown leases are refused at the login step.
+    assert.deepEqual(await socks(username, 'wrong', '127.0.0.1', targetPort), { failed: 'auth' });
+    assert.deepEqual(await socks('ls_unknownlease1', password, '127.0.0.1', targetPort), { failed: 'auth' });
+    assert.deepEqual(await socks('not-a-lease', password, '127.0.0.1', targetPort), { failed: 'auth' });
+
+    // The right login reaches the target through the upstream proxy, which got its own login from the relay.
+    const ok = await socks(username, password, '127.0.0.1', targetPort);
+    assert.ok(ok.socket, ok.failed);
+    assert.equal(await echo(ok.socket!, 'hello through the relay'), 'hello through the relay');
+    assert.deepEqual(seen, [`127.0.0.1:${targetPort}`]);
+    assert.deepEqual(relay.connections(), { [username]: 2 });
+
+    // Disabling the proxy cuts the open connection and refuses new ones; turning it back on lets the lease in again.
+    const proxyId = (await json(admin('/proxies'))).proxies.find((p: any) => p.label === 'relay-1').id;
+    await relay.recheck();
+    await db.query('update gkr_proxies set enabled = false where id = $1', [proxyId]);
+    await relay.recheck();
+    await closed(ok.socket!);
+    assert.deepEqual(await socks(username, password, '127.0.0.1', targetPort), { failed: 'auth' });
+    await db.query('update gkr_proxies set enabled = true where id = $1', [proxyId]);
+    const again = await socks(username, password, '127.0.0.1', targetPort);
+    assert.ok(again.socket, again.failed);
+
+    // Revoking the lease closes its connections on the next check (every 50 ms here) and the login stops working.
+    assert.equal((await post(`/leases/${lease.id}/revoke`, { note: 'test' })).status, 200);
+    await closed(again.socket!);
+    assert.deepEqual(await socks(username, password, '127.0.0.1', targetPort), { failed: 'auth' });
+    assert.deepEqual(relay.connections(), {});
+  } finally {
+    await relay.close();
+    for (const sock of sockets) sock.destroy();
+    for (const srv of [target, upstreamProxy]) srv.close();
+  }
 });

@@ -136,7 +136,7 @@ create table if not exists gkr_enrollments (
 );
 alter table gkr_enrollments enable row level security;
 
--- Proxy leasing. A proxy is held by at most one user at a time (gkr_leases_proxy_active).
+-- Proxy leasing. A proxy is held by at most one user at a time (gkr_proxies.holder_user_id).
 alter table gkr_proxies add column if not exists country_code        text;
 -- After a release the proxy rests until this time before another user can lease it.
 alter table gkr_proxies add column if not exists lease_cooling_until bigint not null default 0;
@@ -155,7 +155,6 @@ create table if not exists gkr_leases (
   ended_at    bigint,
   end_reason  text
 );
-create unique index if not exists gkr_leases_proxy_active   on gkr_leases (proxy_id) where state = 'active';
 -- One proxy per profile: a device's profile holds at most one active lease.
 create unique index if not exists gkr_leases_profile_active on gkr_leases (device_id, profile_id) where state = 'active';
 create index if not exists gkr_leases_user_idx on gkr_leases (user_id, state);
@@ -170,3 +169,57 @@ create table if not exists gkr_lease_events (
 );
 create index if not exists gkr_lease_events_lease_idx on gkr_lease_events (lease_id, at);
 alter table gkr_lease_events enable row level security;
+
+-- Proxy sources: one provider account or one batch of proxies. Every proxy belongs to one source.
+create table if not exists gkr_proxy_sources (
+  id                 bigserial primary key,
+  name               text    not null,
+  provider           text    not null default 'manual',   -- manual | webshare
+  protocol           text    not null default 'http',     -- http | socks5, for pasted proxies
+  -- How many profiles of the one holding user may share a proxy; null follows the global setting.
+  accounts_per_proxy integer,
+  key_enc            text,
+  key_hash           text unique,
+  key_last4          text,
+  enabled            boolean not null default true,
+  last_sync_at       bigint  not null default 0,
+  created_at         bigint  not null default 0
+);
+alter table gkr_proxy_sources enable row level security;
+
+-- Earlier Webshare accounts become Webshare sources.
+insert into gkr_proxy_sources (name, provider, protocol, key_enc, key_hash, key_last4, enabled, created_at)
+  select coalesce(nullif(label, ''), 'Webshare'), 'webshare', 'http', key_enc, key_hash, key_last4, enabled, 0
+  from gkr_webshare_accounts on conflict (key_hash) do nothing;
+
+alter table gkr_proxies add column if not exists source_id bigint;
+alter table gkr_proxies drop constraint if exists gkr_proxies_source_id_fkey;
+alter table gkr_proxies add constraint gkr_proxies_source_id_fkey foreign key (source_id) references gkr_proxy_sources (id) on delete cascade;
+-- The one user whose profiles hold this proxy, and how many of their profiles do.
+alter table gkr_proxies add column if not exists holder_user_id bigint;
+alter table gkr_proxies add column if not exists holder_count   integer not null default 0;
+-- Last health check: reachability, latency, speed, exit IP and location.
+alter table gkr_proxies add column if not exists health         jsonb;
+alter table gkr_proxies add column if not exists checked_at     bigint not null default 0;
+-- Set when the provider no longer lists this proxy.
+alter table gkr_proxies add column if not exists missing_since  bigint;
+
+-- Proxies saved before sources existed go into a "Manual" source.
+insert into gkr_proxy_sources (name, provider, protocol, created_at)
+  select 'Manual', 'manual', 'http', 0
+  where exists (select 1 from gkr_proxies where source_id is null)
+    and not exists (select 1 from gkr_proxy_sources where provider = 'manual' and name = 'Manual');
+update gkr_proxies set source_id = (select min(id) from gkr_proxy_sources where provider = 'manual' and name = 'Manual')
+  where source_id is null;
+
+-- Several profiles of one user may now share a proxy; holder_user_id keeps it to one user.
+drop index if exists gkr_leases_proxy_active;
+update gkr_proxies p set holder_user_id = x.user_id, holder_count = x.n
+  from (select proxy_id, min(user_id) as user_id, count(*) as n from gkr_leases where state = 'active' group by proxy_id) x
+  where x.proxy_id = p.id and p.holder_count = 0;
+
+-- Values the postgres.js driver once saved as JSON strings ("{...}") become real JSON again.
+update gkr_keys         set limits = (limits #>> '{}')::jsonb where jsonb_typeof(limits) = 'string';
+update gkr_settings     set value  = (value  #>> '{}')::jsonb where jsonb_typeof(value)  = 'string';
+update gkr_proxies      set health = (health #>> '{}')::jsonb where jsonb_typeof(health) = 'string';
+update gkr_lease_events set detail = (detail #>> '{}')::jsonb where jsonb_typeof(detail) = 'string';

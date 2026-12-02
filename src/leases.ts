@@ -2,7 +2,7 @@ import type { Config } from './config.js';
 import type { Db } from './db.js';
 import { newLeaseId, newLeaseSecret, sha256, type Vault } from './crypto.js';
 
-export type EndReason = 'released' | 'swapped' | 'revoked' | 'proxy_disabled' | 'proxy_removed' | 'user_removed';
+export type EndReason = 'released' | 'swapped' | 'revoked' | 'proxy_disabled' | 'proxy_removed' | 'source_removed' | 'user_removed';
 
 export interface LeaseRequest {
   userId: number;
@@ -24,14 +24,16 @@ const LEASE_COLUMNS = `l.id, l.proxy_id, l.user_id, l.device_id, l.profile_id, l
   l.started_at, l.ended_at, l.end_reason, p.country_code, p.label as proxy_label, p.url_enc`;
 
 /**
- * Exclusive proxy leases. The database guarantees a proxy has at most one active lease and a
- * device profile holds at most one; racing requests lose on the unique index and try the next proxy.
+ * Proxy leases. A lease puts one device profile on a proxy. A proxy belongs to one user at a time
+ * (gkr_proxies.holder_user_id); up to its source's accounts-per-proxy limit of that user's profiles share it.
+ * Claims lock the proxy row (for update skip locked), so racing requests never give one proxy to two users.
  */
 export class LeaseStore {
   constructor(
     private readonly db: Db,
     private readonly vault: Vault,
     private readonly cfg: Pick<Config, 'leaseCoolingMs' | 'leaseUpstreamCredentials' | 'relayHost' | 'relayPort'>,
+    private readonly accountsPerProxy: () => Promise<number> = async () => 1,
   ) {}
 
   /** What a device gets back: relay login (when the relay is configured), never the upstream unless testing. */
@@ -56,7 +58,7 @@ export class LeaseStore {
   }
 
   private async event(leaseId: string, kind: string, detail: Record<string, unknown> = {}) {
-    await this.db.query('insert into gkr_lease_events (lease_id, at, kind, detail) values ($1, $2, $3, $4::jsonb)', [
+    await this.db.query('insert into gkr_lease_events (lease_id, at, kind, detail) values ($1, $2, $3, $4::text::jsonb)', [
       leaseId, Date.now(), kind, JSON.stringify(detail),
     ]);
   }
@@ -78,28 +80,63 @@ export class LeaseStore {
     return r ?? null;
   }
 
-  /** Pick a free proxy and insert the lease in one statement. Null when none qualifies. */
+  /**
+   * Take a place on a proxy: first one this user already holds with room left, then one they held before,
+   * then by priority. The chosen row is locked while its holder and count are set. Null when none qualifies.
+   */
+  private async takeProxy(req: LeaseRequest, excludeProxyId: number | null): Promise<number | null> {
+    const now = Date.now();
+    const [row] = await this.db.query(
+      `with pick as (
+         select p.id from gkr_proxies p join gkr_proxy_sources s on s.id = p.source_id
+         where p.enabled and s.enabled and p.missing_since is null
+           and coalesce(p.health->>'grade', 'untested') not in ('dead', 'timeout')
+           and ($2::text is null or upper(p.country_code) = upper($2::text))
+           and ($3::bigint is null or p.id <> $3::bigint)
+           and ((p.holder_user_id is null and p.holder_count = 0 and (p.lease_cooling_until <= $4 or p.last_user_id = $1))
+             or (p.holder_user_id = $1 and p.holder_count < coalesce(s.accounts_per_proxy, $5::int)))
+         order by (p.holder_user_id is not distinct from $1::bigint) desc,
+           exists (select 1 from gkr_leases h where h.proxy_id = p.id and h.user_id = $1) desc,
+           p.priority desc, random()
+         limit 1
+         for update of p skip locked
+       )
+       update gkr_proxies p set holder_user_id = $1, holder_count = p.holder_count + 1
+       from pick where p.id = pick.id returning p.id`,
+      [req.userId, req.country ?? null, excludeProxyId, now, await this.accountsPerProxy()],
+    );
+    return row ? Number(row.id) : null;
+  }
+
+  /** Give back one place on a proxy. The last place leaving frees it, and it rests before another user can take it. */
+  private async giveBack(proxyId: number, userId: number): Promise<void> {
+    await this.db.query(
+      `update gkr_proxies set holder_count = greatest(holder_count - 1, 0),
+         holder_user_id = case when holder_count - 1 <= 0 then null else holder_user_id end,
+         lease_cooling_until = case when holder_count - 1 <= 0 then $2 else lease_cooling_until end,
+         last_user_id = $3
+       where id = $1`,
+      [proxyId, Date.now() + this.cfg.leaseCoolingMs, userId],
+    );
+  }
+
+  /** Take a proxy place and insert the lease. Null when no proxy qualifies. */
   private async claim(req: LeaseRequest, excludeProxyId: number | null): Promise<string | null> {
+    const proxyId = await this.takeProxy(req, excludeProxyId);
+    if (proxyId == null) return null;
     const id = newLeaseId();
     const secret = newLeaseSecret();
-    const now = Date.now();
-    const rows = await this.db.query(
-      `insert into gkr_leases (id, proxy_id, user_id, device_id, profile_id, secret_hash, secret_enc, state, started_at)
-       select $1, p.id, $2, $3, $4, $5, $6, 'active', $7
-       from gkr_proxies p
-       where p.enabled
-         and ($8::text is null or upper(p.country_code) = upper($8::text))
-         and ($9::bigint is null or p.id <> $9::bigint)
-         and (p.lease_cooling_until <= $7 or p.last_user_id = $2)
-         and not exists (select 1 from gkr_leases a where a.proxy_id = p.id and a.state = 'active')
-       order by exists (select 1 from gkr_leases h where h.proxy_id = p.id and h.user_id = $2) desc,
-         p.priority desc, random()
-       limit 1
-       returning id`,
-      [id, req.userId, req.deviceId, req.profileId, sha256(secret), this.vault.encrypt(secret), now,
-        req.country ?? null, excludeProxyId],
-    );
-    return rows.length ? id : null;
+    try {
+      await this.db.query(
+        `insert into gkr_leases (id, proxy_id, user_id, device_id, profile_id, secret_hash, secret_enc, state, started_at)
+         values ($1, $2, $3, $4, $5, $6, $7, 'active', $8)`,
+        [id, proxyId, req.userId, req.deviceId, req.profileId, sha256(secret), this.vault.encrypt(secret), Date.now()],
+      );
+    } catch (e) {
+      await this.giveBack(proxyId, req.userId);
+      throw e;
+    }
+    return id;
   }
 
   private async claimWithRetry(req: LeaseRequest, excludeProxyId: number | null): Promise<string | null> {
@@ -108,7 +145,7 @@ export class LeaseStore {
         return await this.claim(req, excludeProxyId);
       } catch (e) {
         if (!isUniqueViolation(e)) throw e;
-        // Another request took the same proxy, or leased this profile at the same moment.
+        // This profile was leased by another request at the same moment.
         if (await this.activeForProfile(req.deviceId, req.profileId)) return null;
       }
     }
@@ -178,11 +215,7 @@ export class LeaseStore {
       [id, state, now, reason],
     );
     if (!r) return false;
-    if (r.proxy_id != null) {
-      await this.db.query('update gkr_proxies set lease_cooling_until = $2, last_user_id = $3 where id = $1', [
-        r.proxy_id, now + this.cfg.leaseCoolingMs, r.user_id,
-      ]);
-    }
+    if (r.proxy_id != null) await this.giveBack(Number(r.proxy_id), Number(r.user_id));
     await this.event(id, state, { reason, ...detail });
     return true;
   }
@@ -217,6 +250,15 @@ export class LeaseStore {
   async endForProxy(proxyId: number, reason: 'proxy_disabled' | 'proxy_removed') {
     const rows = await this.db.query(`select id from gkr_leases where proxy_id = $1 and state = 'active'`, [proxyId]);
     for (const r of rows) await this.end(r.id, 'revoked', reason);
+    return rows.length;
+  }
+
+  async endForSource(sourceId: number) {
+    const rows = await this.db.query(
+      `select l.id from gkr_leases l join gkr_proxies p on p.id = l.proxy_id where p.source_id = $1 and l.state = 'active'`,
+      [sourceId],
+    );
+    for (const r of rows) await this.end(r.id, 'revoked', 'source_removed');
     return rows.length;
   }
 
