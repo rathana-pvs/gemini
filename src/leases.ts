@@ -139,6 +139,8 @@ export class LeaseStore {
            and ($3::bigint is null or p.id <> $3::bigint)
            and ($6::text is null or p.name_city = $6::text)
            and ($7::text is null or p.name = $7::text)
+           -- Auto mode gives each request a name the user doesn't hold yet (the client shares names among its own accounts).
+           and not ($6::text is not null and $7::text is null and p.holder_user_id is not distinct from $1::bigint)
            and ((p.holder_user_id is null and p.holder_count = 0 and (p.lease_cooling_until <= $4 or p.last_user_id = $1)
                  and coalesce((select room from cap), false))
              or (p.holder_user_id = $1 and p.holder_count < coalesce(s.accounts_per_proxy, $5::int)))

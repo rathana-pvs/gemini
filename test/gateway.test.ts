@@ -1021,6 +1021,12 @@ test('named proxies: global names per city, taken by city or name, never another
   assert.deepEqual(await jsonOf(call(dave.token, 'GET', '/names?city=NY')), [{ name: other, city: 'NY', yours: false, down: false }]);
   const daveLease = await jsonOf(call(dave.token, 'POST', '/leases', { profile_id: 'd1', name: other.toLowerCase() }));
   assert.equal(daveLease.name, other);
+  // Auto mode never repeats a name the user holds, even when the server lets profiles share a proxy.
+  await admin('/proxies/settings', { method: 'PATCH', body: JSON.stringify({ accountsPerProxy: 3 }) });
+  assert.equal((await call(dave.token, 'POST', '/leases', { profile_id: 'd2', city: 'NY' })).status, 503);
+  assert.equal((await jsonOf(call(dave.token, 'POST', '/leases', { profile_id: 'd2', name: other }))).name, other, 'by name it may share');
+  assert.equal((await call(dave.token, 'DELETE', `/leases/${(await jsonOf(call(dave.token, 'GET', '/leases'))).find((l: any) => l.profile_id === 'd2').id}`)).status, 200);
+  await admin('/proxies/settings', { method: 'PATCH', body: JSON.stringify({ accountsPerProxy: 1 }) });
   // Spares are not handed out: NY has no free name left.
   assert.equal((await call(dave.token, 'POST', '/leases', { profile_id: 'd2', city: 'NY' })).status, 503);
   assert.deepEqual((await jsonOf(call(dave.token, 'GET', '/names'))).filter((n: any) => n.yours), [{ name: other, city: 'NY', yours: true, down: false }]);
