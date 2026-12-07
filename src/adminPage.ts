@@ -384,6 +384,7 @@ const PAGES = [
   { id: 'usage', label: 'Usage', group: 'AI gateway' },
   { id: 'tokens', label: 'Legacy tokens', group: 'AI gateway' },
   { id: 'proxies', label: 'Proxies', group: 'Proxy provider' },
+  { id: 'names', label: 'Proxy names', group: 'Proxy provider' },
   { id: 'leases', label: 'Leases', group: 'Proxy provider' },
   { id: 'proxyusers', label: 'Proxy customers', group: 'Proxy provider' },
 ];
@@ -884,7 +885,7 @@ function pxVisible() {
     }
     if (!q) return true;
     const h = p.health || {};
-    return [p.label, p.origin, p.source && p.source.name, p.countryCode, h.city, h.timezone, h.exit_ip, p.holder && p.holder.user.name,
+    return [p.name, p.label, p.origin, p.source && p.source.name, p.countryCode, h.city, h.timezone, h.exit_ip, p.holder && p.holder.user.name,
       ...(p.holder ? p.holder.profiles.map((x) => x.profileId + ' ' + (x.device ? x.device.name : '')) : [])]
       .some((v) => String(v || '').toLowerCase().includes(q));
   });
@@ -960,7 +961,7 @@ function proxyRow(p) {
   more.push(null, [p.enabled ? 'Disable' : 'Enable', 'toggleProxy(' + p.id + ',' + !p.enabled + ')'], ['Delete', 'deleteProxy(' + p.id + ')', 'danger']);
   const about = [p.origin.split(':')[0], p.source ? p.source.name : 'no source', p.label].filter(Boolean).join(' · ');
   return '<tr class="px-row' + (pxSelected.has(p.id) ? ' selected' : '') + '"><td class="pick"><input type="checkbox" aria-label="Select proxy" ' + (pxSelected.has(p.id) ? 'checked ' : '') + 'onchange="pxPick(' + p.id + ', this.checked)"></td>' +
-    '<td><span class="mono"' + tip(about) + '>' + esc(p.origin.replace(/^[a-z0-9]+:\/\//, '')) + '</span></td>' +
+    '<td>' + (p.name ? pill('ok', p.name) + ' ' : '') + '<span class="mono"' + tip(about) + '>' + esc(p.origin.replace(/^[a-z0-9]+:\/\//, '')) + '</span></td>' +
     '<td>' + locationCell(p) + '</td><td>' + assignmentCell(p) + '</td><td>' + latencyCell(p) + '</td><td>' + qualityCell(p) + '</td>' +
     '<td>' + acts([btn('Check', 'checkOne(' + p.id + ')')], more) + '</td></tr>';
 }
@@ -1114,18 +1115,21 @@ function importProxies() {
 function editProxy(id) {
   const p = px.proxies.find((x) => x.id === id); if (!p) return;
   openForm({ title: 'Edit proxy', text: '<span class="mono">' + esc(p.origin) + '</span>',
-    rows: [[{ name: 'label', label: 'Label', value: p.label, maxlength: 100 }, { name: 'country', label: 'Country code', value: p.countryCode || '', maxlength: 2 }, { name: 'priority', label: 'Priority', type: 'number', value: p.priority, help: 'Higher is leased first.' }]],
-    onSubmit: async (v) => { await api('/proxies/' + id, { method: 'PATCH', body: { label: v.label.trim(), priority: Number(v.priority || 0), country: v.country.trim() || null } }); toast('Proxy saved'); } });
+    rows: [[{ name: 'label', label: 'Label', value: p.label, maxlength: 100 }, { name: 'country', label: 'Country code', value: p.countryCode || '', maxlength: 2 }, { name: 'priority', label: 'Priority', type: 'number', value: p.priority, help: 'Higher is leased first.' }],
+      [{ name: 'cityCode', label: 'City code for names', value: p.cityCode || '', maxlength: 5, placeholder: 'from the check', help: 'Such as NY. Empty: taken from the checked city through the city codes table.' + (p.name ? ' Its name ' + esc(p.name) + ' keeps its city.' : '') }]],
+    onSubmit: async (v) => { await api('/proxies/' + id, { method: 'PATCH', body: { label: v.label.trim(), priority: Number(v.priority || 0), country: v.country.trim() || null, cityCode: v.cityCode.trim() || null } }); toast('Proxy saved'); } });
 }
 function toggleProxy(id, enabled) {
   const p = px.proxies.find((x) => x.id === id);
   const action = () => api('/proxies/' + id, { method: 'PATCH', body: { enabled } });
-  if (!enabled && p && p.holder) return confirmAction('Disable this proxy?', esc(p.holder.user.name) + ' is using it on ' + p.holder.profiles.length + ' profile(s). Disabling it ends those leases.', 'Disable and end leases', action);
+  if (!enabled && p && p.holder) return confirmAction('Disable this proxy?', esc(p.holder.user.name) + ' is using it on ' + p.holder.profiles.length + ' profile(s). ' +
+    (p.name ? 'Its name ' + esc(p.name) + ' moves to a spare in the same city if there is one; otherwise those leases end.' : 'Disabling it ends those leases.'), 'Disable', action);
   run(action, enabled ? 'Proxy enabled' : 'Proxy disabled');
 }
 function deleteProxy(id) {
   const p = px.proxies.find((x) => x.id === id);
-  confirmAction('Delete this proxy?', (p && p.holder ? esc(p.holder.user.name) + ' is using it; their leases end. ' : '') + 'This can’t be undone.', 'Delete proxy', () => api('/proxies/' + id, { method: 'DELETE' }));
+  confirmAction('Delete this proxy?', (p && p.name ? 'Its name ' + esc(p.name) + ' moves to a spare in the same city if there is one. ' : '') +
+    (p && p.holder ? esc(p.holder.user.name) + ' is using it; without a spare their leases end. ' : '') + 'This can’t be undone.', 'Delete proxy', () => api('/proxies/' + id, { method: 'DELETE' }));
 }
 function revokeProxy(id) {
   const p = px.proxies.find((x) => x.id === id); if (!p || !p.holder) return;
@@ -1155,10 +1159,11 @@ async function openLease(id) {
     const events = await api('/leases/' + id + '/events');
     const describe = (e) => {
       const d = e.detail || {};
-      if (e.kind === 'leased') return 'Leased to profile ' + esc(d.profile_id || '—') + (d.country ? ' (asked for ' + esc(d.country) + ')' : '') + (d.swapped_from ? ', replacing ' + esc(d.swapped_from) : '');
+      if (e.kind === 'leased') return 'Leased to profile ' + esc(d.profile_id || '—') + (d.name ? ' (asked for ' + esc(d.name) + ')' : d.city ? ' (asked for any ' + esc(d.city) + ')' : d.country ? ' (asked for ' + esc(d.country) + ')' : '') + (d.swapped_from ? ', replacing ' + esc(d.swapped_from) : '');
       if (e.kind === 'moved') return 'Moved from profile ' + esc(d.from && d.from.profile_id) + ' to ' + esc(d.to && d.to.profile_id) + (d.from && d.to && d.from.device_id !== d.to.device_id ? ' on another device' : '');
       if (e.kind === 'released') return d.reason === 'swapped' ? 'Released for a swap' : 'Released by the user';
       if (e.kind === 'revoked') return 'Ended: ' + esc(d.reason) + (d.note ? ' (' + esc(d.note) + ')' : '');
+      if (e.kind === 'replaced') return 'New upstream behind ' + esc(d.name) + ': proxy #' + esc(d.from_proxy) + ' → #' + esc(d.to_proxy) + (d.forced ? ' (forced by admin)' : '');
       return esc(e.kind);
     };
     openForm({ title: 'Lease history', text: '<span class="mono">' + esc(id) + '</span>',
@@ -1170,6 +1175,84 @@ function revokeLease(id) {
     fields: [{ name: 'note', label: 'Note (optional)', maxlength: 200, placeholder: 'e.g. unpaid' }],
     onSubmit: async (v) => { await api('/leases/' + id + '/revoke', { method: 'POST', body: { note: v.note.trim() } }); toast('Lease revoked'); } });
 }
+
+
+// ---- proxy names ------------------------------------------------------------------
+let nm = null;
+pages.names = async () => {
+  nm = await api('/names');
+  state.counts.names = nm.names.length;
+  const st = nm.settings;
+  const cityRows = nm.cities.map((c) => '<tr><td><b>' + esc(c.city) + '</b></td><td class="num">' + c.names + '</td><td class="num">' + c.free + '</td><td class="num">' + c.held + '</td>' +
+    '<td class="num">' + (c.down ? '<span class="bad-text">' + c.down + '</span>' : '0') + '</td><td class="num">' + (c.spares ? c.spares : '<span class="warn-text">0</span>') + '</td>' +
+    '<td>' + acts([btn('Name a proxy', "createName('" + c.city + "')")]) + '</td></tr>').join('');
+  const unmapped = nm.unmappedCities.map((u) => '<tr><td>' + esc(u.city) + '</td><td class="num">' + u.count + '</td><td>' + acts([btn('Set code', 'setCityCode(' + JSON.stringify(u.city).replace(/"/g, '&quot;') + ')')]) + '</td></tr>').join('');
+  const status = (n) => {
+    if (n.down) return pill('bad', 'down') + (n.replaceRequestedAt ? ' <span class="faint small">waiting for a spare</span>' : '');
+    if (n.replaceRequestedAt) return pill('warn', 'replacement pending');
+    if (n.holder) return pill('ok', 'in use');
+    return n.resting ? pill('warn', 'resting') : '<span class="faint">Free</span>';
+  };
+  const rows = nm.names.map((n) => {
+    const more = [['Replace when idle', "replaceName('" + n.name + "', false)"], ['Replace now', "replaceName('" + n.name + "', true)"]];
+    if (!n.holder) more.push(null, ['Delete name', "deleteName('" + n.name + "')", 'danger']);
+    const up = n.upstream;
+    return '<tr><td><b>' + esc(n.name) + '</b></td>' +
+      '<td>' + (n.holder ? '<b>' + esc(n.holder.user.name) + '</b> <span class="faint small">' + n.holder.profiles + ' profile(s)</span>' : '<span class="faint">—</span>') + '</td>' +
+      '<td><span class="mono"' + tip([up.source, up.label, up.city].filter(Boolean).join(' · ')) + '>' + esc(up.origin.replace(/^[a-z0-9]+:\/\//, '')) + '</span> ' + pill((GRADES[up.grade] || GRADES.untested)[0], (GRADES[up.grade] || GRADES.untested)[1]) + '</td>' +
+      '<td>' + status(n) + '</td><td class="nowrap">' + (n.lastTrafficAt ? esc(ago(n.lastTrafficAt)) : '<span class="faint">never</span>') + '</td>' +
+      '<td>' + acts([], more) + '</td></tr>';
+  }).join('');
+  const settings = '<div class="toolbar">' + btn('Spares per city: ' + st.sparesPerCity, 'editNameSettings()') + btn('Auto naming: ' + (st.autoName ? 'on' : 'off'), 'toggleAutoName(' + !st.autoName + ')') +
+    btn('City codes (' + Object.keys(st.cityCodes).length + ')', 'editCityCodes()') + btn('Run now', 'runNameMaintenance()') + '</div>';
+  return '<p class="page-intro">Users see only names such as NY-2, never the IP. A name is permanent and never reused. When the proxy behind it dies or you replace it, ' +
+    'the name moves to a spare of the same city once its user has been idle for a while, and the user keeps the same login. Names never move to another city.</p>' +
+    card('Cities', 'Spares are healthy unnamed proxies kept to replace dead ones.', settings, table(['City', ['Names', 'num'], ['Free', 'num'], ['In use', 'num'], ['Down', 'num'], ['Spares', 'num'], ''], cityRows || emptyRow(7, 'No names yet. Check proxies so their city is known, then run naming.'))) +
+    (unmapped ? card('Cities without a code', 'Healthy proxies in these cities get no name until the city has a code.', '', table(['City', ['Proxies', 'num'], ''], unmapped)) : '') +
+    card('Names', '', '', table(['Name', 'Held by', 'Proxy behind it', 'Status', 'Last traffic', ''], rows || emptyRow(6, 'No names yet.')));
+};
+function createName(city) {
+  openForm({ title: 'Name a proxy in ' + city, text: 'The best healthy unnamed ' + esc(city) + ' proxy gets the next number. Spares are used too, so the city may be left without one.', submit: 'Create name',
+    onSubmit: async () => { const out = await api('/names', { method: 'POST', body: { city } }); toast(out.name + ' created'); } });
+}
+function setCityCode(city) {
+  openForm({ title: 'Code for ' + city, fields: [{ name: 'code', label: 'City code', maxlength: 5, required: true, placeholder: 'such as NY', help: 'Two to five letters. Names in this city look like CODE-1.' }],
+    onSubmit: async (v) => { await api('/names/settings', { method: 'PATCH', body: { cityCodes: { ...nm.settings.cityCodes, [city]: v.code.trim().toUpperCase() } } }); toast('City code saved'); } });
+}
+function editCityCodes() {
+  const text = Object.entries(nm.settings.cityCodes).map(([c, code]) => c + ' = ' + code).join('\n');
+  openForm({ title: 'City codes', text: 'One per line: the city as the location check spells it, then its code. Changing a code never renames existing names.',
+    fields: [{ name: 'codes', label: 'Cities', type: 'textarea', value: text, mono: true }],
+    onSubmit: async (v) => {
+      const cityCodes = {};
+      for (const line of v.codes.split('\n')) {
+        if (!line.trim()) continue;
+        const at = line.lastIndexOf('=');
+        if (at < 1) throw new Error('Write each line as City = CODE: ' + line);
+        cityCodes[line.slice(0, at).trim()] = line.slice(at + 1).trim().toUpperCase();
+      }
+      await api('/names/settings', { method: 'PATCH', body: { cityCodes } }); toast('City codes saved');
+    } });
+}
+function editNameSettings() {
+  openForm({ title: 'Spares per city', fields: [{ name: 'spares', label: 'Spares kept per city', type: 'number', value: nm.settings.sparesPerCity, help: 'Healthy unnamed proxies kept to replace dead names. Only proxies beyond these get names automatically.' }],
+    onSubmit: async (v) => { await api('/names/settings', { method: 'PATCH', body: { sparesPerCity: Number(v.spares) } }); toast('Saved'); } });
+}
+const toggleAutoName = (on) => run(() => api('/names/settings', { method: 'PATCH', body: { autoName: on } }), on ? 'Auto naming on' : 'Auto naming off');
+const runNameMaintenance = () => run(async () => {
+  const out = await api('/names/maintain', { method: 'POST', body: {} });
+  toast(out.replaced.length + ' replaced, ' + out.named.length + ' new name(s)' + (out.waiting.length ? ', waiting: ' + out.waiting.join(', ') : ''));
+});
+function replaceName(name, force) {
+  const n = nm.names.find((x) => x.name === name);
+  const go = async () => {
+    const out = await api('/names/' + name + '/replace', { method: 'POST', body: { force } });
+    toast(out.moved ? name + ' now runs through another proxy' : out.message || 'Replacement pending');
+  };
+  if (force && n && n.holder) return confirmAction('Replace ' + name + ' now?', esc(n.holder.user.name) + ' is using it. Their open connections drop and reconnect through the new proxy, with a new IP.', 'Replace now', go);
+  run(go);
+}
+const deleteName = (name) => confirmAction('Delete ' + name + '?', 'The proxy behind it stays as a spare. The number ' + esc(name) + ' is never given again.', 'Delete name', () => api('/names/' + name, { method: 'DELETE' }));
 
 // ---- render loop -------------------------------------------------------------
 let rendering = false;

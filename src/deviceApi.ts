@@ -4,6 +4,7 @@ import type { UserDirectory } from './users.js';
 import { LeaseError, type LeaseStore } from './leases.js';
 import type { Client } from './clients.js';
 import { onlyOwnLeases, parseInventory } from './inventory.js';
+import { CITY_CODE, NAME, type NamedProxies } from './names.js';
 
 /** Best-effort caller address for the device list. Informational only, never used for authorization. */
 export function callerIp(c: Context): string | null {
@@ -18,7 +19,7 @@ const bearer = (c: Context) => {
 };
 
 /** API for anti_bot_browser installs. Mounted under /api. */
-export function deviceApi(users: UserDirectory, clients: ClientRegistry, leases: LeaseStore) {
+export function deviceApi(users: UserDirectory, clients: ClientRegistry, leases: LeaseStore, names: NamedProxies) {
   const r = new Hono();
 
   r.post('/devices/enroll', async (c) => {
@@ -80,14 +81,28 @@ export function deviceApi(users: UserDirectory, clients: ClientRegistry, leases:
     return b && typeof b === 'object' && !Array.isArray(b) ? b : null;
   };
 
+  const upper = (v: unknown) => (typeof v === 'string' ? v.trim().toUpperCase() : v);
+
+  // Named proxies: the cities with names and how many this user could take, and the names themselves.
+  r.get('/proxies/cities', withDevice(async (c, d) => c.json(await names.cities(d.userId))));
+  r.get('/proxies/names', withDevice(async (c, d) => {
+    const cityCode = upper(c.req.query('city') ?? null) as string | null;
+    if (cityCode !== null && !CITY_CODE.test(cityCode)) return c.json({ error: 'A city code is 2 to 5 letters, such as NY' }, 400);
+    return c.json(await names.namesFor(d.userId, cityCode));
+  }));
+
   r.get('/proxies/leases', withDevice(async (c, d) => c.json(await leases.listForUser(d.userId))));
 
+  // {profile_id, city?} any free name of that city (auto mode); {profile_id, name?} that name; {profile_id, country?} unnamed (older clients).
   r.post('/proxies/leases', withDevice(async (c, d) => {
     const b = await body(c);
-    if (!b || !profileOk(b.profile_id) || !countryOk(b.country)) {
-      return c.json({ error: 'Send {profile_id, country?}: profile_id up to 64 letters, digits, dots, dashes or underscores; country as two letters' }, 400);
+    const cityCode = upper(b?.city ?? null) as string | null;
+    const name = upper(b?.name ?? null) as string | null;
+    if (!b || !profileOk(b.profile_id) || !countryOk(b.country) || (cityCode !== null && !CITY_CODE.test(cityCode)) ||
+        (name !== null && !NAME.test(name)) || [b.country, cityCode, name].filter((v) => v != null).length > 1) {
+      return c.json({ error: 'Send {profile_id} with one of city (such as NY), name (such as NY-2) or country (two letters)' }, 400);
     }
-    const out = await leases.lease({ userId: d.userId, deviceId: d.deviceId, profileId: b.profile_id, country: b.country ?? null });
+    const out = await leases.lease({ userId: d.userId, deviceId: d.deviceId, profileId: b.profile_id, country: b.country ?? null, city: cityCode, name });
     return c.json(out.lease, out.created ? 201 : 200);
   }));
 

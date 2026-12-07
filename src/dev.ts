@@ -7,6 +7,7 @@ import { SCHEMA } from './schema.js';
 import { createGateway } from './gateway.js';
 import { Vault } from './crypto.js';
 import { LeaseRelay } from './relay.js';
+import { startNameMaintenance } from './maintenance.js';
 
 const cfg = loadConfig();
 let db: Db;
@@ -33,9 +34,12 @@ if (relay && cfg.relayListen) {
   const at = await relay.listen(cfg.relayListen.port, cfg.relayListen.host);
   console.log(`  lease relay (SOCKS5): ${at.address}:${at.port}`);
 }
+// Named proxies are maintained by the relay process; dev runs it when it runs the relay.
+const maintenance = relay ? startNameMaintenance(db, new Vault(cfg.masterKey), cfg, (l) => console.log(l)) : null;
 
 const shutdown = () => {
   console.log('Shutting down…');
+  maintenance?.stop();
   relay?.close();
   server.close(() => {
     db.close().finally(() => process.exit(0));

@@ -225,6 +225,31 @@ drop index if exists gkr_leases_proxy_active;
 update gkr_proxies p set holder_user_id = x.user_id, holder_count = x.n
   from (select proxy_id, min(user_id) as user_id, count(*) as n from gkr_leases where state = 'active' group by proxy_id) x
   where x.proxy_id = p.id and p.holder_count = 0;
+-- Named proxies: a permanent global name such as NY-2 lives on the upstream proxy currently behind it.
+-- Replacing the upstream moves the name (and its holder and active leases) to another proxy of the same city.
+alter table gkr_proxies add column if not exists name            text;
+alter table gkr_proxies add column if not exists name_city       text;
+alter table gkr_proxies add column if not exists name_created_at bigint;
+-- City code set by the admin; null takes it from the last check's city through the city table (setting city_codes).
+alter table gkr_proxies add column if not exists city_code       text;
+-- False keeps this proxy a spare: automatic naming skips it (set when the admin deletes its name).
+alter table gkr_proxies add column if not exists auto_name       boolean not null default true;
+-- Last time the relay carried traffic through it; replacement waits until the holder has been idle.
+alter table gkr_proxies add column if not exists traffic_at      bigint not null default 0;
+-- Admin asked for a new upstream behind this name; done once the holder is idle.
+alter table gkr_proxies add column if not exists replace_requested_at bigint;
+-- Deferred so one statement can move a name from one proxy to another.
+do $$ begin
+  if not exists (select 1 from pg_constraint where conname = 'gkr_proxies_name_key') then
+    alter table gkr_proxies add constraint gkr_proxies_name_key unique (name) deferrable initially deferred;
+  end if;
+end $$;
+-- The last number given per city. Numbers only go up, so a name is never reused.
+create table if not exists gkr_name_seq (
+  city text    primary key,
+  last integer not null
+);
+alter table gkr_name_seq enable row level security;
 -- Values the postgres.js driver once saved as JSON strings ("{...}") become real JSON again.
 update gkr_keys         set limits = (limits #>> '{}')::jsonb where jsonb_typeof(limits) = 'string';
 update gkr_settings     set value  = (value  #>> '{}')::jsonb where jsonb_typeof(value)  = 'string';

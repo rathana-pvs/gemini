@@ -85,7 +85,7 @@ export class ProxyPool {
     const rows = await this.db.query(
       `select p.id, p.label, p.origin, p.enabled, p.priority, p.country_code, p.source_id, s.name as source_name,
          s.accounts_per_proxy, p.lease_cooling_until, p.holder_user_id, p.holder_count, p.health, p.checked_at,
-         p.missing_since, u.name as user_name,
+         p.missing_since, p.name, p.city_code, u.name as user_name,
          coalesce((select json_agg(json_build_object('lease_id', l.id, 'profile_id', l.profile_id,
              'device_id', l.device_id, 'device_name', c.name) order by l.started_at)
            from gkr_leases l left join gkr_devices d on d.id = l.device_id left join gkr_clients c on c.id = d.client_id
@@ -112,6 +112,8 @@ export class ProxyPool {
         enabled: !!r.enabled,
         priority: Number(r.priority),
         countryCode: r.country_code ?? null,
+        name: (r.name as string | null) ?? null,
+        cityCode: (r.city_code as string | null) ?? null,
         source: r.source_id == null ? null : { id: Number(r.source_id), name: r.source_name as string },
         folder,
         poor,
@@ -163,15 +165,23 @@ export class ProxyPool {
     return rows.length;
   }
 
-  async update(id: number, patch: { enabled?: boolean; label?: string; priority?: number; countryCode?: string | null }): Promise<boolean> {
+  async update(id: number, patch: { enabled?: boolean; label?: string; priority?: number; countryCode?: string | null; cityCode?: string | null }): Promise<boolean> {
     const rows = await this.db.query(
       `update gkr_proxies set enabled = coalesce($2::boolean, enabled), label = coalesce($3, label),
        priority = coalesce($4::int, priority),
-       country_code = case when $5::boolean then $6 else country_code end
+       country_code = case when $5::boolean then $6 else country_code end,
+       city_code = case when $7::boolean then $8 else city_code end
        where id = $1 returning id`, [id, patch.enabled ?? null, patch.label ?? null, patch.priority ?? null,
-        patch.countryCode !== undefined, patch.countryCode ? patch.countryCode.toUpperCase() : null],
+        patch.countryCode !== undefined, patch.countryCode ? patch.countryCode.toUpperCase() : null,
+        patch.cityCode !== undefined, patch.cityCode ?? null],
     );
     return rows.length > 0;
+  }
+
+  /** Named proxies of a source. */
+  async namedIn(sourceId: number): Promise<number[]> {
+    const rows = await this.db.query('select id from gkr_proxies where source_id = $1 and name is not null', [sourceId]);
+    return rows.map((r: any) => Number(r.id));
   }
 
   async remove(id: number): Promise<boolean> {

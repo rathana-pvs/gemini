@@ -9,6 +9,7 @@ import { ProxyPool } from './proxyPool.js';
 import { adminRoutes } from './admin.js';
 import { UserDirectory } from './users.js';
 import { LeaseStore } from './leases.js';
+import { NamedProxies } from './names.js';
 import { ProxyChecker } from './proxyCheck.js';
 import { deviceApi, callerIp } from './deviceApi.js';
 
@@ -70,15 +71,16 @@ export function createGateway(cfg: Config, db: Db) {
   const checker = new ProxyChecker((ids) => pool.urls(ids), (id, health) => pool.saveHealth(id, health));
   const proxy = new Proxy(cfg, store);
   const users = new UserDirectory(db, clients);
-  const leases = new LeaseStore(db, vault, cfg, () => pool.sources.accountsPerProxy());
+  const names = new NamedProxies(db, cfg);
+  const leases = new LeaseStore(db, vault, cfg, () => pool.sources.accountsPerProxy(), (userId, name) => names.whyNot(userId, name));
 
   const app = new Hono();
 
   app.get('/', (c) => c.redirect('/admin'));
   app.get('/health', async (c) => c.json({ ok: true, ...(await store.counts()) }));
 
-  app.route('/api', deviceApi(users, clients, leases));
-  app.route('/admin', adminRoutes({ cfg, store, clients, pool, users, leases, checker }));
+  app.route('/api', deviceApi(users, clients, leases, names));
+  app.route('/admin', adminRoutes({ cfg, store, clients, pool, users, leases, checker, names }));
 
   const gemini = async (c: Context) => {
     const url = new URL(c.req.url);
@@ -123,5 +125,5 @@ export function createGateway(cfg: Config, db: Db) {
     return gatewayError(500, 'INTERNAL', 'Gateway error');
   });
 
-  return { app, store, clients, users, leases, pool, checker };
+  return { app, store, clients, users, leases, pool, checker, names };
 }

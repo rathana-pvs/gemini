@@ -17,6 +17,10 @@ export interface LeaseRequest {
   deviceId: number;
   profileId: string;
   country?: string | null;
+  /** Named mode: any free name of this city (such as NY). Never falls back to another city. */
+  city?: string | null;
+  /** Named mode: this name (such as NY-2). */
+  name?: string | null;
 }
 
 export class LeaseError extends Error {
@@ -42,7 +46,8 @@ function location(r: any) {
 const isUniqueViolation = (e: unknown) => (e as { code?: string })?.code === '23505';
 
 const LEASE_COLUMNS = `l.id, l.proxy_id, l.user_id, l.device_id, l.profile_id, l.secret_enc, l.state,
-  l.started_at, l.ended_at, l.end_reason, p.country_code, p.label as proxy_label, p.url_enc, p.health, p.checked_at`;
+  l.started_at, l.ended_at, l.end_reason, p.country_code, p.label as proxy_label, p.url_enc, p.health, p.checked_at,
+  p.name, p.name_city, p.enabled as proxy_enabled, p.missing_since`;
 
 /**
  * Proxy leases. A lease puts one device profile on a proxy. A proxy belongs to one user at a time
@@ -55,6 +60,8 @@ export class LeaseStore {
     private readonly vault: Vault,
     private readonly cfg: Pick<Config, 'leaseCoolingMs' | 'leaseUpstreamCredentials' | 'relayHost' | 'relayPort'>,
     private readonly accountsPerProxy: () => Promise<number> = async () => 1,
+    /** Why a user cannot take a named proxy (in use, down, resting), for a clear answer; see NamedProxies.whyNot. */
+    private readonly whyNotName?: (userId: number, name: string) => Promise<{ status: 400 | 404 | 409; message: string } | null>,
   ) {}
 
   /** What a device gets back: relay login (when the relay is configured), never the upstream unless testing. */
@@ -71,11 +78,20 @@ export class LeaseStore {
       ended_at: r.ended_at == null ? null : Number(r.ended_at),
       end_reason: r.end_reason,
       // Where the proxy exits, from the server's last check of it, so the device needn't look it up through the relay.
+      // A named proxy shows its name and place, never its IP.
       location: active ? location(r) : null,
+      // Named proxies log in with their name: it stays the same when the server puts a new upstream behind it.
       proxy: active && this.cfg.relayHost
-        ? { type: 'socks5', host: this.cfg.relayHost, port: this.cfg.relayPort, username: r.id, password }
+        ? { type: 'socks5', host: this.cfg.relayHost, port: this.cfg.relayPort, username: r.name ?? r.id, password }
         : null,
     };
+    if (r.name) {
+      out.name = r.name;
+      out.city = r.name_city;
+      const grade = r.health?.grade;
+      out.down = active && (!r.proxy_enabled || r.missing_since != null || grade === 'dead' || grade === 'timeout');
+      if (out.location) delete (out.location as Record<string, unknown>).exit_ip;
+    }
     if (active && this.cfg.leaseUpstreamCredentials && r.url_enc) out.upstream = this.vault.decrypt(r.url_enc);
     return out;
   }
@@ -121,18 +137,20 @@ export class LeaseStore {
            and coalesce(p.health->>'grade', 'untested') not in ('dead', 'timeout')
            and ($2::text is null or upper(p.country_code) = upper($2::text))
            and ($3::bigint is null or p.id <> $3::bigint)
+           and ($6::text is null or p.name_city = $6::text)
+           and ($7::text is null or p.name = $7::text)
            and ((p.holder_user_id is null and p.holder_count = 0 and (p.lease_cooling_until <= $4 or p.last_user_id = $1)
                  and coalesce((select room from cap), false))
              or (p.holder_user_id = $1 and p.holder_count < coalesce(s.accounts_per_proxy, $5::int)))
          order by (p.holder_user_id is not distinct from $1::bigint) desc,
            exists (select 1 from gkr_leases h where h.proxy_id = p.id and h.user_id = $1) desc,
-           p.priority desc, random()
+           p.priority desc, (p.health->>'grade' = 'good') desc, random()
          limit 1
          for update of p skip locked
        )
        update gkr_proxies p set holder_user_id = $1, holder_count = p.holder_count + 1
        from pick where p.id = pick.id returning p.id, p.holder_count`,
-      [req.userId, req.country ?? null, excludeProxyId, now, await this.accountsPerProxy()],
+      [req.userId, req.country ?? null, excludeProxyId, now, await this.accountsPerProxy(), req.city ?? null, req.name ?? null],
     );
     if (!row) return null;
     const proxyId = Number(row.id);
@@ -219,14 +237,25 @@ export class LeaseStore {
   /** Lease a proxy for a profile. Asking again for a profile that already has one returns that lease. */
   async lease(req: LeaseRequest): Promise<{ created: boolean; lease: Record<string, unknown> }> {
     const existing = await this.activeForProfile(req.deviceId, req.profileId);
-    if (existing) return { created: false, lease: this.view(existing) };
+    if (existing) {
+      // A profile asking for a particular name or city while it holds another must release that one first.
+      if ((req.name && existing.name !== req.name) || (req.city && existing.name_city !== req.city)) {
+        throw new LeaseError(409, `This profile already uses ${existing.name ?? 'a proxy'}. Release it first.`);
+      }
+      return { created: false, lease: this.view(existing) };
+    }
+    if (req.name && this.whyNotName) {
+      const why = await this.whyNotName(req.userId, req.name);
+      if (why) throw new LeaseError(why.status, why.message);
+    }
     const id = await this.claimWithRetry(req, null);
     if (!id) {
       const raced = await this.activeForProfile(req.deviceId, req.profileId);
       if (raced) return { created: false, lease: this.view(raced) };
-      throw await this.noProxy(req.userId, req.country ? `No free proxy in ${req.country.toUpperCase()}` : 'No free proxy is available');
+      const what = req.name ?? req.city ?? req.country?.toUpperCase();
+      throw await this.noProxy(req.userId, what ? `No free proxy in ${what}` : 'No free proxy is available');
     }
-    await this.event(id, 'leased', { device_id: req.deviceId, profile_id: req.profileId, country: req.country ?? null });
+    await this.event(id, 'leased', { device_id: req.deviceId, profile_id: req.profileId, country: req.country ?? null, city: req.city ?? null, name: req.name ?? null });
     return { created: true, lease: this.view(await this.row(id)) };
   }
 
@@ -302,9 +331,10 @@ export class LeaseStore {
     const r = await this.owned(id, userId);
     if (r.state !== 'active') throw new LeaseError(409, 'This lease has ended');
     if (r.device_id == null || !r.profile_id) throw new LeaseError(409, 'Move this lease to a profile before swapping it');
-    const req: LeaseRequest = {
-      userId, deviceId: Number(r.device_id), profileId: r.profile_id, country: country === undefined ? r.country_code : country,
-    };
+    // A named proxy swaps to another free name of the same city, never another city.
+    const req: LeaseRequest = r.name_city
+      ? { userId, deviceId: Number(r.device_id), profileId: r.profile_id, city: r.name_city }
+      : { userId, deviceId: Number(r.device_id), profileId: r.profile_id, country: country === undefined ? r.country_code : country };
     // End first so the profile slot is free; the old proxy is excluded from the new pick.
     await this.end(id, 'released', 'swapped');
     const next = await this.claimWithRetry(req, r.proxy_id == null ? null : Number(r.proxy_id));

@@ -76,16 +76,32 @@ Filters: country/region asked for, protocol support, healthy, not cooling, not b
 
 ---
 
+## 3a. Named proxies (built)
+
+Users see names such as `NY-2`, never the IP. The server stays in the middle and can change the IP behind a name.
+
+- **A name is permanent and global.** Everyone calls the same proxy `NY-2`. Numbers only go up per city (`gkr_name_seq`), so a name is never reused, even after it is deleted.
+- **The name lives on the upstream proxy currently behind it** (`gkr_proxies.name`, `name_city`). Replacing the upstream moves the name, with its holder count and active leases, to another proxy in one statement (the unique constraint on `name` is deferred for that). The lease login stays the same.
+- **City codes.** A proxy's city comes from its last health check (`health.city`) through an editable table (`New York City → NY`, `Los Angeles → LA`, …), or from a code the admin sets on the proxy (`city_code`). Proxies in a city with no code get no name; the admin page lists those cities.
+- **Spares.** The admin sets how many healthy unnamed proxies to keep per city (default 1). With auto naming on, healthy proxies beyond the spares get the next name automatically. Deleting a name keeps its proxy as a spare (`auto_name = false`).
+- **Getting a proxy.** Auto mode `{city: "NY"}` takes any free NY name (good before slow, then random). By name `{name: "NY-2"}` takes that one, or says why not: in use, down, or resting. Nothing free in the city: `503 No free proxy in NY`. **It never falls back to another city.** Spares are never handed out directly.
+- **Replacement** happens when a name's proxy is down (disabled, dropped by the provider, or checked dead or timed out) or the admin asks for it. It waits until the name's user has been idle: no relay traffic for `NAME_IDLE_MINUTES` (default 10). The relay records traffic per proxy (`traffic_at`, written at most every 30 s while a tunnel is open). The spare must be healthy, in the same city, and not resting for another user. The old proxy rests (cooling) and becomes unnamed. **Replace now** (admin) skips the idle wait; the relay then closes the open connections within 5 s, and the client reconnects with the same login through the new IP.
+- **No spare in the city:** the name stays down (the lease shows `down: true`). The user can pick another name or use auto mode. The name is fixed once a spare appears.
+- Disabling or deleting a named proxy, or deleting its source, moves the name to a spare first; leases end only when there is none.
+- **Maintenance** runs in the relay process (`src/maintenance.ts`): every minute it replaces and names; every `NAME_CHECK_MINUTES` (default 30) it health-checks named and spare proxies. **Admin → Proxy names → Run now** does one pass.
+- The IP is hidden from the API and the client, but anyone can still see it through the proxy with a "what is my IP" site. That is accepted.
+
 ## 4. The relay
 
 - Built: `src/relay.ts` (`LeaseRelay`), run by `npm run relay` (`src/relayMain.ts`) or inside `npm run dev` when `RELAY_LISTEN` is set. It speaks **SOCKS5 with username/password auth** (RFC 1929) and nothing else.
-  - username = `lease id` (`ls_…`), password = lease secret (random, stored hashed; compared in constant time).
+  - username = the proxy's name (`NY-2`) or the lease id (`ls_…`, older clients), password = lease secret (random, stored hashed; compared in constant time). Several profiles of one user on `NY-2` each have their own secret.
+  - The relay closes a lease's connections when the upstream behind it changes, and records when each proxy last carried traffic.
 - On connect: the lease is read from Postgres (cached 10 s). It must be active, and its proxy, source and user enabled.
 - Revocation: every 5 s the relay re-checks the leases that have open connections and closes those that ended or whose proxy, source or user was turned off. (Polling instead of `LISTEN/NOTIFY`, so it also works through Supabase's transaction pooler.)
 - Upstream dialing: an HTTP `CONNECT` to a Webshare or manual HTTP proxy, or SOCKS5 to a SOCKS upstream (shared with the proxy check, `openTunnel`).
 - Per-lease limit: at most 256 open connections. Not built yet: byte metering (phase 4), bandwidth caps, destination port blocks.
 - **UDP:** TCP only (`CONNECT`). DNS works through `socks5h` / remote resolution. Chrome falls back from QUIC to TCP. `UDP ASSOCIATE` can come later if needed.
-- **Relay pinning:** a lease always uses the same relay port and upstream, so the exit IP stays fixed for the profile.
+- **Relay pinning:** a lease uses the same relay port and upstream, so the exit IP stays fixed for the profile, until the server replaces the upstream behind a name (only while the user is idle, or when the admin forces it).
 
 Exposure: one public port, such as `:1080`. Rate-limit failed authentication by source IP.
 
@@ -142,7 +158,9 @@ Device API (`Authorization: Bearer dv-…`):
 | POST | `/api/devices/enroll` | `{code, pc_id, name}` → device token (no auth) |
 | GET  | `/api/me` | user, device, limits, balance |
 | GET  | `/api/proxies/leases` | this user's active leases |
-| POST | `/api/proxies/leases` | `{profile_id, country?, prefer_previous?}` → `{lease_id, host, port, username, password, exit_ip, country}` |
+| GET  | `/api/proxies/cities` | cities with names, and how many this user could take now |
+| GET  | `/api/proxies/names?city=` | names this user could take now, and the ones they hold (never the IP) |
+| POST | `/api/proxies/leases` | `{profile_id}` with `city` (auto mode), `name`, or `country` (unnamed, older clients) → lease with `name`, `city`, `down` and the relay login (username = name) |
 | POST | `/api/proxies/leases/:id/move` | `{profile_id, device_id?}` |
 | POST | `/api/proxies/leases/:id/swap` | release and lease a replacement |
 | DELETE | `/api/proxies/leases/:id` | release |
@@ -171,6 +189,7 @@ Built:
 3. **Relay** (built): SOCKS5 server, lease auth, revocation by polling. Not yet: byte metering, Docker Compose.
 4. **Ledger and billing** (skipped for now): prices, ledger entries, per-user limits and balance checks.
 5. **Client** (built): central mode in anti_bot_browser.
+6. **Named proxies** (built, server side): global names per city, replacement behind the name, admin page. Not yet: the anti_bot_browser change (pick a city or a name, log in with the name, show `down`).
 
 ## Open questions
 - Billing unit and prices (the ledger supports all three; we just pick).

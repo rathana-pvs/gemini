@@ -102,7 +102,7 @@ before(async () => {
   // TEST_DATABASE_URL runs the suite against a real Postgres through postgres.js (the production driver).
   if (process.env.TEST_DATABASE_URL) {
     db = pgDb(process.env.TEST_DATABASE_URL);
-    await db.exec('drop table if exists gkr_keys, gkr_clients, gkr_model_state, gkr_events, gkr_usage, gkr_proxies, gkr_webshare_accounts, gkr_settings, gkr_lease_events, gkr_leases, gkr_enrollments, gkr_devices, gkr_users, gkr_proxy_sources cascade');
+    await db.exec('drop table if exists gkr_keys, gkr_clients, gkr_model_state, gkr_events, gkr_usage, gkr_proxies, gkr_webshare_accounts, gkr_settings, gkr_lease_events, gkr_leases, gkr_enrollments, gkr_devices, gkr_users, gkr_proxy_sources, gkr_name_seq cascade');
   } else {
     db = await pgliteDb();
   }
@@ -938,5 +938,221 @@ test('the SOCKS5 relay carries traffic only for active leases, through the hidde
     await relay.close();
     for (const sock of sockets) sock.destroy();
     for (const srv of [target, upstreamProxy]) srv.close();
+  }
+});
+
+// ---- named proxies ------------------------------------------------------------
+const jsonOf = async (res: Response | Promise<Response>) => (await res).json() as Promise<any>;
+const adminPost = (path: string, body: unknown) => admin(path, { method: 'POST', body: JSON.stringify(body) });
+async function enrolledDevice(name: string, pc: string) {
+  const { id } = await jsonOf(adminPost('/users', { name }));
+  const { code } = await jsonOf(adminPost(`/users/${id}/enrollments`, {}));
+  const res = await jsonOf(gw.app.request('/api/devices/enroll', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ code, pc_id: pc, name: pc }),
+  }));
+  return { userId: id as number, token: res.token as string };
+}
+/** Adds a proxy that was checked healthy (or not) in a city. */
+async function checkedProxy(url: string, label: string, cityName: string, grade = 'good', connectMs = 50) {
+  assert.equal((await adminPost('/proxies', { url, label })).status, 201);
+  const [row] = await db.query('select id from gkr_proxies where label = $1', [label]);
+  await db.query('update gkr_proxies set health = $2::text::jsonb where id = $1', [row.id, JSON.stringify({
+    grade, city: cityName, exit_ip: '203.0.113.' + row.id, country_code: 'US', connect_ms: connectMs, checked_at: Date.now(),
+  })]);
+  return Number(row.id);
+}
+
+test('named proxies: global names per city, taken by city or name, never another city, and kept through replacement', async () => {
+  const app = createGateway(loadConfig({
+    MASTER_KEY: 'master-key-for-tests-123', ADMIN_TOKEN: ADMIN, LOG_REQUESTS: 'false', RELAY_HOST: 'relay.example.test', RELAY_PORT: '1080',
+  }), db).app;
+  const call = (token: string, method: string, path: string, body?: unknown) => app.request('/api/proxies' + path, {
+    method, headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  assert.equal((await admin('/names/settings', { method: 'PATCH', body: JSON.stringify({ sparesPerCity: 1, autoName: true }) })).status, 200);
+  const ny = [
+    await checkedProxy('http://n1:p@127.0.0.1:7101', 'ny-a', 'New York', 'good', 20),
+    await checkedProxy('http://n2:p@127.0.0.1:7102', 'ny-b', 'New York', 'good', 30),
+    await checkedProxy('http://n3:p@127.0.0.1:7103', 'ny-c', 'New York', 'slow', 40),
+  ];
+  await checkedProxy('http://l1:p@127.0.0.1:7111', 'la-a', 'Los Angeles');
+  await checkedProxy('http://s1:p@127.0.0.1:7121', 'sv-a', 'Smallville');
+  await checkedProxy('http://d1:p@127.0.0.1:7131', 'ny-dead', 'New York', 'dead');
+
+  // The best two NY proxies get names; one NY and the only LA proxy stay spares; an unknown city waits for a code.
+  const pass = await jsonOf(adminPost('/names/maintain', {}));
+  // (Proxies checked by earlier tests are named too; this test looks at its own cities.)
+  const mine = (c: string) => ['NY', 'LA'].includes(c);
+  assert.deepEqual(pass.named.filter((n: string) => mine(n.split('-')[0])).sort(), ['NY-1', 'NY-2']);
+  const list = await jsonOf(admin('/names'));
+  assert.deepEqual(list.names.filter((n: any) => mine(n.city)).map((n: any) => [n.name, n.proxyId]), [['NY-1', ny[0]], ['NY-2', ny[1]]]);
+  assert.deepEqual(list.cities.filter((c: any) => mine(c.city)).map((c: any) => [c.city, c.names, c.free, c.spares]), [['LA', 0, 0, 1], ['NY', 2, 2, 1]]);
+  assert.deepEqual(list.unmappedCities, [{ city: 'Smallville', count: 1 }]);
+  assert.equal((await jsonOf(adminPost('/names/maintain', {}))).named.length, 0, 'spares are kept');
+
+  const carol = await enrolledDevice('Carol', 'pc-carol');
+  const dave = await enrolledDevice('Dave', 'pc-dave');
+  assert.deepEqual((await jsonOf(call(carol.token, 'GET', '/cities'))).filter((c: any) => mine(c.city)), [{ city: 'NY', free: 2 }]);
+
+  // Auto mode: any free NY name. The user sees the name and the relay login, never the IP.
+  const res = await call(carol.token, 'POST', '/leases', { profile_id: 'c1', city: 'ny' });
+  assert.equal(res.status, 201);
+  const lease = await res.json() as any;
+  // Auto mode picks among free names; `mineName` is Carol's, `other` the one left.
+  assert.ok(['NY-1', 'NY-2'].includes(lease.name));
+  const mineName = lease.name as string, other = mineName === 'NY-1' ? 'NY-2' : 'NY-1';
+  const [mineId, otherId] = mineName === 'NY-1' ? [ny[0], ny[1]] : [ny[1], ny[0]];
+  assert.equal(lease.city, 'NY');
+  assert.equal(lease.down, false);
+  assert.equal(lease.proxy.username, mineName);
+  assert.doesNotMatch(JSON.stringify(lease), /203\.0\.113|127\.0\.0\.1/);
+  // No NY name for LA, and no fallback to another city.
+  const la = await call(carol.token, 'POST', '/leases', { profile_id: 'c2', city: 'LA' });
+  assert.equal(la.status, 503);
+  assert.match((await la.json() as any).error, /No free proxy in LA/);
+  assert.equal((await call(carol.token, 'POST', '/leases', { profile_id: 'c3', city: 'NY', country: 'US' })).status, 400);
+
+  // By name: taken, unknown, then free.
+  const taken = await call(dave.token, 'POST', '/leases', { profile_id: 'd1', name: mineName });
+  assert.equal(taken.status, 409);
+  assert.match((await taken.json() as any).error, new RegExp(`${mineName} is in use`));
+  assert.equal((await call(dave.token, 'POST', '/leases', { profile_id: 'd1', name: 'NY-99' })).status, 404);
+  assert.deepEqual(await jsonOf(call(dave.token, 'GET', '/names?city=NY')), [{ name: other, city: 'NY', yours: false, down: false }]);
+  const daveLease = await jsonOf(call(dave.token, 'POST', '/leases', { profile_id: 'd1', name: other.toLowerCase() }));
+  assert.equal(daveLease.name, other);
+  // Spares are not handed out: NY has no free name left.
+  assert.equal((await call(dave.token, 'POST', '/leases', { profile_id: 'd2', city: 'NY' })).status, 503);
+  assert.deepEqual((await jsonOf(call(dave.token, 'GET', '/names'))).filter((n: any) => n.yours), [{ name: other, city: 'NY', yours: true, down: false }]);
+
+  // Carol's proxy dies while she is using it: it waits until she has been idle, then moves to the NY spare.
+  await db.query(`update gkr_proxies set health = jsonb_set(health, '{grade}', '"dead"'), traffic_at = $2 where id = $1`, [mineId, Date.now()]);
+  const busy = await jsonOf(adminPost('/names/maintain', {}));
+  assert.deepEqual([busy.replaced.length, busy.waiting.filter((n: string) => n.startsWith('NY'))], [0, [mineName]]);
+  assert.equal((await jsonOf(call(carol.token, 'GET', `/leases/${lease.id}`))).down, true);
+  await db.query('update gkr_proxies set traffic_at = 0 where id = $1', [mineId]);
+  const moved = await jsonOf(adminPost('/names/maintain', {}));
+  assert.deepEqual(moved.replaced.filter((m: any) => m.name.startsWith('NY')).map((m: any) => [m.name, m.from, m.to, m.leases]), [[mineName, mineId, ny[2], [lease.id]]]);
+  const after = await jsonOf(call(carol.token, 'GET', `/leases/${lease.id}`));
+  assert.deepEqual([after.name, after.proxy.username, after.proxy.password, after.down], [mineName, mineName, lease.proxy.password, false]);
+  const events = await jsonOf(admin(`/leases/${lease.id}/events`));
+  assert.equal(events.at(-1).kind, 'replaced');
+  // The dead proxy rests before anyone else can get it, and is not a spare while dead.
+  const [old] = await db.query('select name, holder_user_id, last_user_id, lease_cooling_until from gkr_proxies where id = $1', [mineId]);
+  assert.equal(old.name, null);
+  assert.equal(old.holder_user_id, null);
+  assert.equal(Number(old.last_user_id), carol.userId);
+  assert.ok(Number(old.lease_cooling_until) > Date.now());
+
+  // Dave's dies with no NY spare left: it keeps its name and shows as down; it never moves to LA.
+  await db.query(`update gkr_proxies set health = jsonb_set(health, '{grade}', '"dead"') where id = $1`, [otherId]);
+  const stuck = await jsonOf(adminPost('/names/maintain', {}));
+  assert.deepEqual(stuck.waiting.filter((n: string) => n.startsWith('NY')), [other]);
+  assert.equal((await jsonOf(call(dave.token, 'GET', `/leases/${daveLease.id}`))).down, true);
+  const forced = await adminPost(`/names/${other}/replace`, { force: true });
+  assert.equal(forced.status, 409);
+
+  // Admin: names on demand, never reused; a name in use can't be deleted.
+  assert.equal((await jsonOf(adminPost('/names', { city: 'LA' }))).name, 'LA-1');
+  assert.equal((await admin('/names/LA-1', { method: 'DELETE' })).status, 200);
+  assert.equal((await jsonOf(adminPost('/names', { city: 'LA' }))).name, 'LA-2');
+  assert.equal((await adminPost('/names', { city: 'LA' })).status, 409, 'no healthy unnamed LA proxy left');
+  assert.equal((await admin(`/names/${mineName}`, { method: 'DELETE' })).status, 409);
+  // A city code from the admin: the unknown city's proxy can then be named.
+  const sv = (await jsonOf(admin('/proxies'))).proxies.find((p: any) => p.label === 'sv-a').id;
+  assert.equal((await jsonOf(adminPost('/names', { city: 'SV', proxyId: sv }))).name, 'SV-1');
+
+  // Releasing keeps the name on its proxy; it rests for others but Carol may take it back at once.
+  assert.equal((await call(carol.token, 'DELETE', `/leases/${lease.id}`)).status, 200);
+  assert.match((await jsonOf(call(dave.token, 'POST', '/leases', { profile_id: 'd3', name: mineName }))).error, /resting/);
+  assert.equal((await jsonOf(call(carol.token, 'POST', '/leases', { profile_id: 'c1', name: mineName }))).name, mineName);
+});
+
+test('the relay logs in by proxy name and follows the name to its new upstream', async () => {
+  const target = createTcpServer((s) => s.on('error', () => {}).pipe(s)).listen(0, '127.0.0.1');
+  const sockets = new Set<Socket>();
+  const seen: string[] = [];
+  const upstream = (tag: string) => createServer().on('connect', (req, socket, head) => {
+    sockets.add(socket as Socket);
+    socket.on('error', () => {});
+    seen.push(tag);
+    const [host, port] = (req.url ?? '').split(':');
+    const out = netConnect(Number(port), host, () => {
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      if (head.length) out.write(head);
+      out.pipe(socket as Socket).pipe(out);
+    });
+    sockets.add(out);
+    out.on('error', () => socket.destroy());
+  }).listen(0, '127.0.0.1');
+  const [ua, ub] = [upstream('A'), upstream('B')];
+  await Promise.all([target, ua, ub].map((srv) => new Promise((r) => srv.once('listening', r))));
+  const relay = new LeaseRelay(db, new Vault('master-key-for-tests-123'), { cacheMs: 0, recheckMs: 60_000 });
+  const { port: relayPort } = await relay.listen(0, '127.0.0.1');
+  const socks = (user: string, pass: string) => new Promise<Socket | null>((resolve) => {
+    const s = netConnect(relayPort, '127.0.0.1');
+    sockets.add(s);
+    let stage = 0;
+    s.on('error', () => resolve(null)).on('close', () => resolve(null));
+    s.on('data', function onData(c) {
+      if (stage === 0) {
+        stage = 1;
+        const u = Buffer.from(user), p = Buffer.from(pass);
+        s.write(Buffer.concat([Buffer.from([1, u.length]), u, Buffer.from([p.length]), p]));
+      } else if (stage === 1) {
+        if (c[1] !== 0) return resolve(null);
+        stage = 2;
+        const port = (target.address() as AddressInfo).port;
+        s.write(Buffer.concat([Buffer.from([5, 1, 0, 3, 9]), Buffer.from('127.0.0.1'), Buffer.from([port >> 8, port & 255])]));
+      } else if (stage === 2) {
+        s.off('data', onData);
+        resolve(c[1] === 0 ? s : null);
+      }
+    });
+    s.write(Buffer.from([5, 1, 2]));
+  });
+  const echo = (s: Socket, text: string) => new Promise<string>((resolve) => { s.once('data', (c) => resolve(c.toString())); s.write(text); });
+  try {
+    await admin('/names/settings', { method: 'PATCH', body: JSON.stringify({ sparesPerCity: 1 }) });
+    const a = await checkedProxy(`http://127.0.0.1:${(ua.address() as AddressInfo).port}`, 'tyo-a', 'Tokyo', 'good', 10);
+    const b = await checkedProxy(`http://127.0.0.1:${(ub.address() as AddressInfo).port}`, 'tyo-b', 'Tokyo', 'good', 90);
+    assert.deepEqual((await jsonOf(adminPost('/names/maintain', {}))).named.filter((n: string) => n.startsWith('TYO')), ['TYO-1']);
+    const erin = await enrolledDevice('Erin', 'pc-erin');
+    const app = createGateway(loadConfig({
+      MASTER_KEY: 'master-key-for-tests-123', ADMIN_TOKEN: ADMIN, LOG_REQUESTS: 'false', RELAY_HOST: '127.0.0.1', RELAY_PORT: String(relayPort),
+    }), db).app;
+    const lease = await jsonOf(app.request('/api/proxies/leases', {
+      method: 'POST', headers: { authorization: `Bearer ${erin.token}`, 'content-type': 'application/json' }, body: JSON.stringify({ profile_id: 'e1', city: 'TYO' }),
+    }));
+    assert.equal(lease.proxy.username, 'TYO-1');
+
+    assert.equal(await socks('TYO-1', 'wrong'), null);
+    assert.equal(await socks('TYO-2', lease.proxy.password), null);
+    const first = await socks('tyo-1', lease.proxy.password);
+    assert.ok(first);
+    assert.equal(await echo(first!, 'via A'), 'via A');
+    assert.deepEqual(seen, ['A']);
+    assert.deepEqual(relay.connections(), { [lease.id]: 2 });
+    // The relay records traffic, so a plain replace waits; a forced one moves the name and cuts the connection.
+    await relay.recheck();
+    const [row] = await db.query('select traffic_at from gkr_proxies where id = $1', [a]);
+    assert.ok(Number(row.traffic_at) > Date.now() - 5_000);
+    const waiting = await adminPost('/names/TYO-1/replace', {});
+    assert.equal(waiting.status, 202);
+    assert.equal((await waiting.json() as any).reason, 'busy');
+    const forced = await jsonOf(adminPost('/names/TYO-1/replace', { force: true }));
+    assert.deepEqual([forced.moved, forced.to], [true, b]);
+    const closed = new Promise<void>((r) => first!.once('close', () => r()));
+    await relay.recheck();
+    await closed;
+    // Same login, new upstream.
+    const second = await socks('TYO-1', lease.proxy.password);
+    assert.ok(second);
+    assert.equal(await echo(second!, 'via B'), 'via B');
+    assert.deepEqual(seen, ['A', 'B']);
+  } finally {
+    await relay.close();
+    for (const s of sockets) s.destroy();
+    for (const srv of [target, ua, ub]) srv.close();
   }
 });

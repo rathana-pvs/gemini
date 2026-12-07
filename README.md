@@ -177,7 +177,9 @@ Deleting a source deletes its proxies and ends their leases. A `WEBSHARE_API_KEY
 | Method | Path (device token) | |
 |---|---|---|
 | GET | `/api/proxies/leases` | this user's active leases |
-| POST | `/api/proxies/leases` | `{profile_id, country?}`. Asking again for the same profile returns the same lease |
+| GET | `/api/proxies/cities` | cities with named proxies, and how many this user could take now |
+| GET | `/api/proxies/names?city=NY` | names this user could take now, and the ones they hold |
+| POST | `/api/proxies/leases` | `{profile_id}` plus one of `city` (any free name there, such as `NY`), `name` (such as `NY-2`) or `country` (unnamed proxies, for older clients). Asking again for the same profile returns the same lease |
 | GET | `/api/proxies/leases/:id` | one lease, active or ended |
 | POST | `/api/proxies/leases/:id/move` | `{profile_id, device_id?}`, to another profile or another device of the same user |
 | POST | `/api/proxies/leases/:id/swap` | `{country?}`, give up this proxy and get a different one for the same profile |
@@ -189,7 +191,7 @@ Rules:
 - **Proxy limit.** A user's `max_proxies` caps how many proxies they hold at once (profiles sharing one proxy count once; empty means no limit, 0 blocks new leases). At the limit a lease request gets `409` with a message; racing requests never go past it. Lowering the limit ends no leases. Devices see `proxies: {held, max}` in `GET /api/me`.
 - **Proxy time** (for billing) runs from a lease's start to its end, cut to the period asked for. One user's leases on one proxy are merged first, so overlapping profiles are counted once. **Admin → Proxy provider → Proxy customers** lists every user's limit, proxies held and proxy time for this month and last month; **Open** shows one user's active leases, time by proxy and ended leases, and **Set limit** changes `max_proxies`. **Users & devices** is only for users, PCs, phones and accounts.
 - Disabling or deleting a proxy, revoking a lease, or deleting a user ends the affected leases. Every change is kept in the lease history (**Admin → Leases → History**).
-- A lease answer carries a SOCKS5 login for the relay (`RELAY_HOST`, `RELAY_PORT`; username = lease ID, password = lease secret). `LEASE_UPSTREAM_CREDENTIALS=true` also returns the upstream proxy URL, for testing only.
+- A lease answer carries a SOCKS5 login for the relay (`RELAY_HOST`, `RELAY_PORT`; username = the proxy's name such as `NY-2`, or the lease ID for unnamed proxies; password = lease secret). `LEASE_UPSTREAM_CREDENTIALS=true` also returns the upstream proxy URL, for testing only.
 
 **The relay.** Devices never see the upstream proxies: they connect to the server's SOCKS5 relay with their lease login, and the relay forwards through the real proxy.
 
@@ -202,6 +204,14 @@ Rules:
 - Locally, `RELAY_LISTEN=127.0.0.1:1080 RELAY_HOST=127.0.0.1 npm run dev` runs the relay inside the dev server.
 - Only active leases get through. Revoking a lease, ending it, or disabling its proxy, source or user closes its open connections within about 5 seconds.
 - TCP only (SOCKS5 `CONNECT`); at most 256 open connections per lease.
+
+**Named proxies.** Users see names such as `NY-2`, never the IP. Manage them in **Admin → Proxy names**.
+- A name is permanent and global, and its number is never reused. The city comes from the proxy's last check through the city codes table (editable), or from a city code set on the proxy.
+- Healthy unnamed proxies beyond the *spares per city* (default 1) get names automatically. Spares replace dead names.
+- When the proxy behind a name is down, or you choose **Replace when idle**, the name moves to a spare of the same city once its user has had no relay traffic for `NAME_IDLE_MINUTES` (default 10). The user keeps the name and login. **Replace now** moves it at once and drops open connections. With no spare in the city the name shows as down; it never moves to another city.
+- The relay process does this every minute, and health-checks named and spare proxies every `NAME_CHECK_MINUTES` (default 30). **Run now** does one pass.
+
+Name admin API (under `/admin/api/names`): `GET /` (settings, cities, cities without a code, names with the proxy behind each), `PATCH /settings` (`{sparesPerCity?, autoName?, cityCodes?}`), `POST /` (`{city, proxyId?}`), `POST /maintain`, `POST /:name/replace` (`{force?}`), `DELETE /:name` (only when no one holds it).
 
 Admin API: `GET /admin/api/leases?state=active|ended&user_id=`, `GET /admin/api/leases/:id/events`, `POST /admin/api/leases/:id/revoke` (`{note?}`).
 

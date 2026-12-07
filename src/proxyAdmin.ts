@@ -4,6 +4,7 @@ import { parsePastedProxies, parseProxyUrl, type ProxyPool } from './proxyPool.j
 import type { ProxyChecker } from './proxyCheck.js';
 import { MAX_ACCOUNTS_PER_PROXY, PROTOCOLS, PROVIDERS, type SourceInput } from './sources.js';
 import { listWebshareProxies } from './webshare.js';
+import { CITY_CODE, type NamedProxies } from './names.js';
 
 const validPriority = (v: unknown): v is number => typeof v === 'number' && Number.isInteger(v) && v >= -2147483648 && v <= 2147483647;
 const validId = (id: number): boolean => Number.isSafeInteger(id) && id > 0;
@@ -50,7 +51,7 @@ function sourceInput(b: any, creating: boolean): SourceInput | string {
   return out;
 }
 
-export function proxyAdmin(pool: ProxyPool, leases: LeaseStore, checker: ProxyChecker) {
+export function proxyAdmin(pool: ProxyPool, leases: LeaseStore, checker: ProxyChecker, names: NamedProxies) {
   const r = new Hono();
   const sources = pool.sources;
 
@@ -108,6 +109,11 @@ export function proxyAdmin(pool: ProxyPool, leases: LeaseStore, checker: ProxyCh
   r.delete('/sources/:id', async (c) => {
     const id = Number(c.req.param('id'));
     if (!validId(id)) return c.json({ error: 'Invalid source ID' }, 400);
+    // Names on this source's proxies move to spares elsewhere first; the rest lose their leases.
+    // Disabled first, so no name moves onto another proxy of this same source.
+    const named = await pool.namedIn(id);
+    if (named.length) await sources.update(id, { enabled: false });
+    for (const proxyId of named) await names.evacuate(proxyId);
     const revoked = await leases.endForSource(id);
     return (await sources.remove(id)) ? c.json({ ok: true, revokedLeases: revoked }) : c.json({ error: 'Source not found' }, 404);
   });
@@ -209,8 +215,13 @@ export function proxyAdmin(pool: ProxyPool, leases: LeaseStore, checker: ProxyCh
       return c.json({ error: 'Send {ids: [...], action: delete | disable | enable}' }, 400);
     }
     let revoked = 0, changed = 0;
+    // Disabled first, so no name moves onto another proxy in this same selection.
+    if (b.action !== 'enable') for (const id of b.ids as number[]) await pool.update(id, { enabled: false });
     for (const id of b.ids as number[]) {
-      if (b.action !== 'enable') revoked += await leases.endForProxy(id, b.action === 'delete' ? 'proxy_removed' : 'proxy_disabled');
+      if (b.action !== 'enable') {
+        await names.evacuate(id);
+        revoked += await leases.endForProxy(id, b.action === 'delete' ? 'proxy_removed' : 'proxy_disabled');
+      }
       const ok = b.action === 'delete' ? await pool.remove(id) : await pool.update(id, { enabled: b.action === 'enable' });
       if (ok) changed++;
     }
@@ -224,14 +235,18 @@ export function proxyAdmin(pool: ProxyPool, leases: LeaseStore, checker: ProxyCh
     if (!b) return c.json({ error: 'Invalid update' }, 400);
     const { enabled, label, priority } = b;
     const country = b.country === '' ? null : b.country;
-    if ((enabled !== undefined && typeof enabled !== 'boolean') ||
+    const cityCode = b.cityCode === '' || b.cityCode === null ? null : typeof b.cityCode === 'string' ? b.cityCode.trim().toUpperCase() : b.cityCode;
+    if ((b.cityCode !== undefined && cityCode !== null && !CITY_CODE.test(cityCode)) ||
+        (enabled !== undefined && typeof enabled !== 'boolean') ||
         (label !== undefined && (typeof label !== 'string' || label.length > 100)) ||
         (priority !== undefined && !validPriority(priority)) ||
         (country !== undefined && !validCountry(country))) return c.json({ error: 'Invalid proxy settings' }, 400);
-    if (!(await pool.update(id, { enabled, label: label?.trim(), priority, countryCode: country }))) {
+    // A named proxy being disabled hands its name to a spare first, so its holder keeps it.
+    if (enabled === false) await names.evacuate(id);
+    if (!(await pool.update(id, { enabled, label: label?.trim(), priority, countryCode: country, cityCode: b.cityCode === undefined ? undefined : cityCode }))) {
       return c.json({ error: 'Proxy not found' }, 404);
     }
-    // A disabled proxy carries no traffic, so whoever held it loses the lease.
+    // A disabled proxy carries no traffic, so whoever held it (with no spare to move to) loses the lease.
     const revoked = enabled === false ? await leases.endForProxy(id, 'proxy_disabled') : 0;
     return c.json({ ok: true, revokedLeases: revoked });
   });
@@ -239,6 +254,7 @@ export function proxyAdmin(pool: ProxyPool, leases: LeaseStore, checker: ProxyCh
   r.delete('/:id', async (c) => {
     const id = Number(c.req.param('id'));
     if (!validId(id)) return c.json({ error: 'Invalid proxy ID' }, 400);
+    await names.evacuate(id);
     const revoked = await leases.endForProxy(id, 'proxy_removed');
     return (await pool.remove(id)) ? c.json({ ok: true, revokedLeases: revoked }) : c.json({ error: 'Proxy not found' }, 404);
   });

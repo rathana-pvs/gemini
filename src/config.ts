@@ -18,6 +18,10 @@ export interface Config {
   /** Public address devices connect to for leased proxies (the SOCKS5 relay). */
   relayHost: string | null;
   relayPort: number;
+  /** A name's upstream is only replaced after its holder carried no traffic for this long. */
+  nameIdleMs: number;
+  /** How often the relay process health-checks named and spare proxies (0: never; checks then run from the admin page only). */
+  nameCheckMs: number;
   /** `npm run dev` also runs the relay when set ("host:port", e.g. 0.0.0.0:1080). */
   relayListen: { host: string; port: number } | null;
   /** Max upstream calls per client request (across keys). */
@@ -83,6 +87,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     leaseUpstreamCredentials: env.LEASE_UPSTREAM_CREDENTIALS === 'true',
     relayHost: env.RELAY_HOST?.trim() || null,
     relayPort: int(env.RELAY_PORT, 1080),
+    nameIdleMs: int(env.NAME_IDLE_MINUTES, 10) * 60_000,
+    nameCheckMs: int(env.NAME_CHECK_MINUTES, 30) * 60_000,
     relayListen: env.RELAY_LISTEN ? parseListen(env.RELAY_LISTEN) : null,
     maxAttempts: int(env.MAX_ATTEMPTS, 4),
     queueMaxWaitMs: int(env.QUEUE_MAX_WAIT_MS, 3_000),

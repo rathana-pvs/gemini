@@ -6,7 +6,10 @@ import { openTunnel } from './proxyCheck.js';
 
 /**
  * SOCKS5 relay for leased proxies (RFC 1928 with username/password, RFC 1929).
- * A device logs in with its lease: username = lease id, password = lease secret. The relay looks the lease up,
+ * A device logs in with its lease: username = the proxy's name (such as NY-2) or the lease id, password = lease
+ * secret. When the server puts a new upstream behind a name, open connections are closed and the same login
+ * reconnects through the new one. The relay also records when each proxy last carried traffic, so the server only
+ * replaces upstreams while their holder is idle. The relay looks the lease up,
  * opens a tunnel through the real (upstream) proxy and pipes the bytes, so devices never learn the upstream
  * address or login. Ended leases are cut off within `recheckMs`: their open connections are closed.
  */
@@ -21,9 +24,13 @@ export interface RelayOptions {
   log?: (line: string) => void;
 }
 
-interface Upstream { url: URL; secretHash: Buffer; at: number }
+interface Login { leaseId: string; secretHash: Buffer }
+interface Upstream { url: URL; proxyId: number; logins: Login[] }
 
 const LEASE_ID = /^ls_[A-Za-z0-9]{8,40}$/;
+const PROXY_NAME = /^[A-Za-z]{2,5}-[1-9]\d{0,5}$/;
+/** How often "this proxy carried traffic" is written per proxy. */
+const TRAFFIC_WRITE_MS = 30_000;
 const HANDSHAKE_TIMEOUT_MS = 10_000;
 
 // SOCKS5 reply codes
@@ -33,6 +40,11 @@ export class LeaseRelay {
   private readonly cache = new Map<string, Upstream | null>();
   private readonly cachedAt = new Map<string, number>();
   private readonly open = new Map<string, Set<Socket>>();
+  /** The upstream proxy each lease with open connections was routed through. */
+  private readonly routedVia = new Map<string, number>();
+  /** Tunnels that reached their target, per lease: only those count as traffic. */
+  private readonly tunnels = new Map<string, number>();
+  private readonly trafficWritten = new Map<number, number>();
   private timer: NodeJS.Timeout | null = null;
   private readonly opts: Required<RelayOptions>;
   readonly server: Server;
@@ -81,61 +93,101 @@ export class LeaseRelay {
     this.timer = null;
   }
 
-  /** The upstream proxy of an active lease whose proxy and source are enabled, or null. */
-  private async lookup(leaseId: string): Promise<Upstream | null> {
-    const at = this.cachedAt.get(leaseId);
-    if (at !== undefined && Date.now() - at < this.opts.cacheMs) return this.cache.get(leaseId) ?? null;
-    const [row] = await this.db.query(
-      `select l.secret_hash, p.url_enc from gkr_leases l
+  /**
+   * The upstream behind a login name (a proxy name or a lease id) and the active leases that may log in with it,
+   * when the proxy, its source and the user are enabled; otherwise null.
+   */
+  private async lookup(username: string): Promise<Upstream | null> {
+    const at = this.cachedAt.get(username);
+    if (at !== undefined && Date.now() - at < this.opts.cacheMs) return this.cache.get(username) ?? null;
+    const byName = PROXY_NAME.test(username);
+    const rows = await this.db.query(
+      `select l.id, l.secret_hash, l.proxy_id, p.url_enc from gkr_leases l
          join gkr_proxies p on p.id = l.proxy_id
          left join gkr_proxy_sources s on s.id = p.source_id
          join gkr_users u on u.id = l.user_id
-       where l.id = $1 and l.state = 'active' and p.enabled and coalesce(s.enabled, true) and u.enabled`,
-      [leaseId],
+       where ${byName ? 'p.name = $1' : 'l.id = $1'} and l.state = 'active' and p.enabled and coalesce(s.enabled, true) and u.enabled`,
+      [byName ? username.toUpperCase() : username],
     );
     let value: Upstream | null = null;
-    if (row?.url_enc) {
+    if (rows.length && rows[0].url_enc) {
       try {
-        value = { url: new URL(this.vault.decrypt(row.url_enc)), secretHash: Buffer.from(row.secret_hash, 'hex'), at: Date.now() };
+        value = {
+          url: new URL(this.vault.decrypt(rows[0].url_enc)),
+          proxyId: Number(rows[0].proxy_id),
+          logins: rows.map((r: any) => ({ leaseId: r.id as string, secretHash: Buffer.from(r.secret_hash, 'hex') })),
+        };
       } catch {
         value = null;
       }
     }
-    this.cache.set(leaseId, value);
-    this.cachedAt.set(leaseId, Date.now());
+    this.cache.set(username, value);
+    this.cachedAt.set(username, Date.now());
     if (this.cache.size > 10_000) this.prune();
     return value;
   }
 
-  private prune() {
-    const old = Date.now() - this.opts.cacheMs;
-    for (const [id, at] of this.cachedAt) if (at < old && !this.open.has(id)) { this.cachedAt.delete(id); this.cache.delete(id); }
+  /** The lease whose secret this password is, or null. Every candidate is compared, in constant time each. */
+  private static match(upstream: Upstream, password: string): string | null {
+    const hash = Buffer.from(sha256(password), 'hex');
+    let found: string | null = null;
+    for (const login of upstream.logins) {
+      if (login.secretHash.length === hash.length && timingSafeEqual(hash, login.secretHash)) found = login.leaseId;
+    }
+    return found;
   }
 
-  /** Close the connections of leases that ended, or whose proxy, source or user was turned off. */
+  private prune() {
+    const old = Date.now() - this.opts.cacheMs;
+    for (const [id, at] of this.cachedAt) if (at < old) { this.cachedAt.delete(id); this.cache.delete(id); }
+  }
+
+  /**
+   * Close the connections of leases that ended, whose proxy, source or user was turned off, or whose name now has
+   * another upstream behind it. Also records which proxies are carrying traffic.
+   */
   async recheck(): Promise<void> {
     const ids = [...this.open.keys()];
     if (ids.length === 0) return;
+    await this.recordTraffic().catch(() => {});
     const rows = await this.db.query(
-      `select l.id from gkr_leases l
+      `select l.id, l.proxy_id from gkr_leases l
          join gkr_proxies p on p.id = l.proxy_id
          left join gkr_proxy_sources s on s.id = p.source_id
          join gkr_users u on u.id = l.user_id
        where l.id = any(string_to_array($1, ',')) and l.state = 'active' and p.enabled and coalesce(s.enabled, true) and u.enabled`,
       [ids.join(',')],
     );
-    const alive = new Set(rows.map((r: any) => r.id as string));
+    const via = new Map(rows.map((r: any) => [r.id as string, Number(r.proxy_id)]));
+    let changed = false;
     for (const id of ids) {
-      if (alive.has(id)) continue;
-      this.cache.set(id, null);
-      this.cachedAt.set(id, Date.now());
+      const now = via.get(id);
+      if (now !== undefined && now === this.routedVia.get(id)) continue;
+      changed = true;
       const set = this.open.get(id);
       if (set) {
-        this.opts.log(`relay: lease ${id} ended, closing ${set.size} connection(s)`);
+        this.opts.log(`relay: lease ${id} ${now === undefined ? 'ended' : 'has a new upstream'}, closing ${set.size} connection(s)`);
         for (const s of set) s.destroy();
       }
       this.open.delete(id);
+      this.routedVia.delete(id);
+      this.tunnels.delete(id);
     }
+    // Logins are cached by name as well as by lease id; start over rather than find every entry that pointed here.
+    if (changed) { this.cache.clear(); this.cachedAt.clear(); }
+  }
+
+  /** Mark the proxies that carried traffic since the last write (at most every 30 s per proxy). */
+  private async recordTraffic(): Promise<void> {
+    const now = Date.now();
+    const due = new Set<number>();
+    for (const [leaseId, n] of this.tunnels) {
+      const proxyId = this.routedVia.get(leaseId);
+      if (n > 0 && proxyId !== undefined && now - (this.trafficWritten.get(proxyId) ?? 0) >= TRAFFIC_WRITE_MS) due.add(proxyId);
+    }
+    if (!due.size) return;
+    for (const id of due) this.trafficWritten.set(id, now);
+    await this.db.query('update gkr_proxies set traffic_at = $2 where id = any($1::bigint[])', [[...due], now]);
   }
 
   private track(leaseId: string, ...sockets: Socket[]) {
@@ -145,7 +197,11 @@ export class LeaseRelay {
       set.add(s);
       s.once('close', () => {
         set!.delete(s);
-        if (set!.size === 0 && this.open.get(leaseId) === set) this.open.delete(leaseId);
+        if (set!.size === 0 && this.open.get(leaseId) === set) {
+          this.open.delete(leaseId);
+          this.routedVia.delete(leaseId);
+          this.tunnels.delete(leaseId);
+        }
       });
     }
   }
@@ -170,12 +226,14 @@ export class LeaseRelay {
       const username = (await read(ulen)).toString('utf8');
       const [plen] = await read(1);
       const password = (await read(plen)).toString('utf8');
-      const upstream = authVer === 1 && LEASE_ID.test(username) ? await this.lookup(username) : null;
-      if (!upstream || !timingSafeEqual(Buffer.from(sha256(password), 'hex'), upstream.secretHash)) {
+      const login = authVer === 1 && (LEASE_ID.test(username) || PROXY_NAME.test(username)) ? username : null;
+      const upstream = login ? await this.lookup(login) : null;
+      const leaseId = upstream ? LeaseRelay.match(upstream, password) : null;
+      if (!upstream || !leaseId) {
         client.end(Buffer.from([1, 1]));
         return;
       }
-      if ((this.open.get(username)?.size ?? 0) >= this.opts.maxConnectionsPerLease) {
+      if ((this.open.get(leaseId)?.size ?? 0) >= this.opts.maxConnectionsPerLease) {
         client.end(Buffer.from([1, 1]));
         return;
       }
@@ -193,18 +251,24 @@ export class LeaseRelay {
       if (cmd !== 1) return void client.end(reply(REP.commandNotSupported)); // CONNECT only; no BIND or UDP
       if (!host || port === 0) return void client.end(reply(REP.addressNotSupported));
 
-      this.track(username, client);
+      this.track(leaseId, client);
+      if (!this.routedVia.has(leaseId)) this.routedVia.set(leaseId, upstream.proxyId);
       let remote: Socket;
       try {
         remote = await openTunnel(upstream.url, host, port, this.opts.connectTimeoutMs);
       } catch (error) {
         const msg = (error as Error).message;
-        this.opts.log(`relay: ${username} -> ${host}:${port} failed: ${msg}`);
+        this.opts.log(`relay: ${login} -> ${host}:${port} failed: ${msg}`);
         client.end(reply(/refused/i.test(msg) ? REP.refused : REP.hostUnreachable));
         return;
       }
       if (client.destroyed) return void remote.destroy();
-      this.track(username, remote);
+      this.track(leaseId, remote);
+      this.tunnels.set(leaseId, (this.tunnels.get(leaseId) ?? 0) + 1);
+      remote.once('close', () => {
+        const n = (this.tunnels.get(leaseId) ?? 1) - 1;
+        if (n > 0) this.tunnels.set(leaseId, n); else this.tunnels.delete(leaseId);
+      });
       remote.setNoDelay(true);
       client.write(reply(REP.ok));
       const rest = read.rest();
