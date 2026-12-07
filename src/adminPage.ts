@@ -590,7 +590,8 @@ const accountsOf = (d) => d.inventory && d.inventory.account_list || [];
 const STAGES = { new: ['plain', 'new'], warming_up: ['info', 'warming up'], ready: ['ok', 'ready'], resting: ['warn', 'resting'], attention: ['bad', 'needs attention'], on_hold: ['plain', 'on hold'] };
 const stagePill = (stage) => stage ? pill(...(STAGES[stage] || ['plain', stage])) : '<span class="faint">—</span>';
 const PHONE_STATUS = { online: ['ok', 'connected'], offline: ['warn', 'offline'], unauthorized: ['warn', 'not authorized'], disconnected: ['plain', 'unplugged'] };
-const phoneStatus = (ph) => ph.status ? pill(...PHONE_STATUS[ph.status]) + (ph.busy && ph.status === 'online' ? ' ' + pill('info', 'busy') : '') : '<span class="faint">—</span>';
+// An out-of-date report can't say whether a phone is plugged in now.
+const phoneStatus = (ph, stale) => stale ? '<span' + tip('The PC has not reported for a while') + '>' + pill('plain', 'unknown') + '</span>' : ph.status ? pill(...PHONE_STATUS[ph.status]) + (ph.busy && ph.status === 'online' ? ' ' + pill('info', 'busy') : '') : '<span class="faint">—</span>';
 /** "11 need attention · 2 resting" for a set of accounts; empty when all are fine. */
 function stageSummary(accounts) {
   const n = (st) => accounts.filter((a) => a.stage === st).length;
@@ -598,8 +599,21 @@ function stageSummary(accounts) {
     .filter(([c]) => c).map(([c, l, cls]) => '<span class="' + cls + '">' + fmt(c) + ' ' + l + '</span>').join(' · ');
 }
 Object.assign(state, { acctStage: '' });
+/** A lease's proxy name (NY-2) from the PCs' reports, else its id. */
+function leaseLabel(id) {
+  for (const d of deviceCache || []) { const n = d.inventory && d.inventory.lease_names && d.inventory.lease_names[id]; if (n) return n; }
+  return id;
+}
+/** A warning line for PCs whose last report is old. */
+function staleNote(pcs) {
+  const old = pcs.filter((d) => d.inventory_stale);
+  if (!old.length) return '';
+  return '<div class="card-body warn-text small" style="padding-top:0">' + (old.length === 1 ? esc(old[0].name) + ' last reported ' + esc(ago(old[0].inventory_at)) : old.length + ' PCs have not reported for a while') +
+    ', so this may be out of date. PCs report every 5 minutes while the app runs with the central server connected; an app without central server support never reports. ' +
+    (old.length === 1 ? '<button class="linkish" onclick="clearReport(' + old[0].id + ')">Clear old report</button>' : '') + '</div>';
+}
 /** Accounts with their health stage; the where flag adds the Runs on column. */
-function accountsTable(accounts, phones, where) {
+function accountsTable(accounts, phones, where, note = '') {
   const filter = state.acctStage;
   const shown = filter ? accounts.filter((a) => a.stage === filter) : accounts;
   const order = { attention: 0, on_hold: 1, resting: 2, new: 3, warming_up: 4, ready: 5 };
@@ -608,13 +622,13 @@ function accountsTable(accounts, phones, where) {
     const ph = a.phone && phones.find((p) => p.id === a.phone);
     return '<tr><td><b>' + esc(a.name) + '</b></td>' + (where ? '<td>' + (a.phone ? esc(ph ? ph.label : 'phone') : 'Browser') + '</td>' : '') +
       '<td>' + stagePill(a.stage) + (a.reason ? '<span class="sub">' + esc(a.reason) + '</span>' : '') + '</td>' +
-      '<td>' + (a.lease ? '<button class="linkish mono" onclick="openLease(&quot;' + esc(a.lease) + '&quot;)">' + esc(a.lease) + '</button>' : '<span class="faint nowrap">own proxy</span>') + '</td></tr>';
+      '<td>' + (a.lease ? '<button class="linkish mono" title="' + esc(a.lease) + '" onclick="openLease(&quot;' + esc(a.lease) + '&quot;)">' + esc(leaseLabel(a.lease)) + '</button>' : '<span class="faint nowrap">own proxy</span>') + '</td></tr>';
   }).join('');
   const counts = Object.keys(STAGES).map((st) => [st, accounts.filter((a) => a.stage === st).length]).filter(([, c]) => c);
   const seg = accounts.length ? '<div class="seg">' + [['', 'All', accounts.length], ...counts.map(([st, c]) => [st, STAGES[st][1], c])]
     .map(([st, l, c]) => '<button aria-pressed="' + (filter === st) + '" onclick="state.acctStage=&quot;' + st + '&quot;; render()">' + esc(l) + ' ' + c + '</button>').join('') + '</div>' : '';
   return card('Accounts', 'Accounts using this server’s proxies, with the health stage the PC worked out from each account’s history.', seg,
-    table(['Account', ...(where ? ['Runs on'] : []), 'Stage', 'Proxy'], rows || emptyRow(where ? 4 : 3, accounts.length ? 'No accounts in this stage.' : 'No accounts on this server’s proxies here. (Older apps send no account details; they come with the next report from an updated app.)')));
+    note + table(['Account', ...(where ? ['Runs on'] : []), 'Stage', 'Proxy'], rows || emptyRow(where ? 4 : 3, accounts.length ? 'No accounts in this stage.' : 'No accounts on this server’s proxies here. (Older apps send no account details; they come with the next report from an updated app.)')));
 }
 /** A compact one-row strip of figures: label, value and a short hint (shown on hover when it doesn't fit). */
 const statCards = (stats) => '<div class="strip">' + stats.map(([l, v, h]) => '<div class="strip-cell"' + tip(String(h || '').replace(/<[^>]*>/g, '')) + '><div class="strip-label">' + l + '</div>' +
@@ -664,11 +678,12 @@ function devicesTable(pcs, withUser) {
     const pcRow = '<tr class="tree-pc"><td><span class="kind">PC</span><a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;pc&quot;, userId: ' + d.user_id + ', deviceId: ' + d.id + ' })"><b>' + esc(d.name) + '</b></a>' +
         (withUser ? '<span class="sub">' + esc(d.user_name) + '</span>' : '') + '</td>' +
       '<td>' + deviceStatus(d) + '</td><td>' + esc(ago(d.last_seen_at)) + '</td>' +
-      '<td>' + (inv ? plural(inv.phones.length, 'phone') + ' · ' + plural(inv.accounts.browser + inv.accounts.phone, 'account') + (stageSummary(accountsOf(d)) ? '<span class="sub">' + stageSummary(accountsOf(d)) + '</span>' : '') : '<span class="faint">no report yet</span>') + '</td>' +
+      '<td>' + (inv ? plural(inv.phones.length, 'phone') + ' · ' + plural(inv.accounts.browser + inv.accounts.phone, 'account') + (stageSummary(accountsOf(d)) ? '<span class="sub">' + stageSummary(accountsOf(d)) + '</span>' : '') +
+        (d.inventory_stale ? '<span class="sub warn-text">report from ' + esc(ago(d.inventory_at)) + ', may be out of date</span>' : '') : '<span class="faint">no report yet</span>') + '</td>' +
       '<td class="num">' + fmt(d.today.requests) + '</td>' +
-      '<td>' + acts([btn('Edit', 'editDevice(' + d.id + ')')], [[d.enabled ? 'Disable' : 'Enable', 'toggleDevice(' + d.id + ',' + !d.enabled + ')'], null, ['Remove', 'removeDevice(' + d.id + ')', 'danger']]) + '</td></tr>';
+      '<td>' + acts([btn('Edit', 'editDevice(' + d.id + ')')], [[d.enabled ? 'Disable' : 'Enable', 'toggleDevice(' + d.id + ',' + !d.enabled + ')'], ...(inv ? [['Clear old report', 'clearReport(' + d.id + ')']] : []), null, ['Remove', 'removeDevice(' + d.id + ')', 'danger']]) + '</td></tr>';
     return pcRow + phonesOf(d).map((ph) => '<tr class="tree-phone"><td><span class="kind">Phone</span><a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;phone&quot;, userId: ' + d.user_id + ', deviceId: ' + d.id + ', phoneId: &quot;' + phoneKey(d.id, ph.id) + '&quot; })">' + esc(ph.label) + '</a></td>' +
-      '<td>' + phoneStatus(ph) + '</td><td>' + esc(ago(ph.last_seen)) + '</td><td>' + plural(ph.accounts, 'account') + (stageSummary(accountsOf(d).filter((a) => a.phone === ph.id)) ? '<span class="sub">' + stageSummary(accountsOf(d).filter((a) => a.phone === ph.id)) + '</span>' : '') + '</td><td></td><td></td></tr>').join('');
+      '<td>' + phoneStatus(ph, d.inventory_stale) + '</td><td>' + esc(ago(ph.last_seen)) + '</td><td>' + plural(ph.accounts, 'account') + (stageSummary(accountsOf(d).filter((a) => a.phone === ph.id)) ? '<span class="sub">' + stageSummary(accountsOf(d).filter((a) => a.phone === ph.id)) + '</span>' : '') + '</td><td></td><td></td></tr>').join('');
   }).join('');
   return table(['Device', 'Status', 'Last seen', 'Phones & accounts', ['Requests today', 'num'], ''], rows || emptyRow(6, 'No devices yet. Choose Add device.'));
 }
@@ -712,21 +727,21 @@ pages.users = async () => {
         ['Need attention', fmt(pcs.flatMap(accountsOf).filter((a) => a.stage === 'attention').length), 'accounts Facebook stopped'],
         ['Gemini today', fmt(user.today.requests), fmt(user.today.tokens) + ' tokens']]) +
       card('Devices', 'Each PC, and the phones on it that run accounts on this server’s proxies.', '', devicesTable(pcs, false)) +
-      accountsTable(pcs.flatMap(accountsOf), pcs.flatMap(phonesOf), true);
+      accountsTable(pcs.flatMap(accountsOf), pcs.flatMap(phonesOf), true, staleNote(pcs));
   } else if (sel.kind === 'pc') {
     const inv = pc.inventory;
     const phoneRows = phonesOf(pc).map((ph) => {
       const leases = Object.values(inv.leases).filter((l) => l.phones[ph.id]).length;
       return '<tr><td><a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;phone&quot;, userId: ' + user.id + ', deviceId: ' + pc.id + ', phoneId: &quot;' + phoneKey(pc.id, ph.id) + '&quot; })"><b>' + esc(ph.label) + '</b></a><span class="sub">' + esc([ph.model, ph.android && 'Android ' + ph.android].filter(Boolean).join(' · ')) + '</span></td>' +
-        '<td>' + phoneStatus(ph) + '</td><td>' + esc(ago(ph.last_seen)) + '</td><td class="num">' + fmt(ph.accounts) + '</td><td class="num">' + fmt(leases) + '</td></tr>';
+        '<td>' + phoneStatus(ph, pc.inventory_stale) + '</td><td>' + esc(ago(ph.last_seen)) + '</td><td class="num">' + fmt(ph.accounts) + '</td><td class="num">' + fmt(leases) + '</td></tr>';
     }).join('');
     main = '<div class="panel-head"><div><h2 class="px-title">' + esc(pc.name) + '</h2><p class="muted" style="margin:2px 0 0">' + deviceStatus(pc) + ' PC of <a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;user&quot;, userId: ' + user.id + ' })">' + esc(user.name) + '</a></p></div>' +
-        acts([btn('Edit', 'editDevice(' + pc.id + ')')], [[pc.enabled ? 'Disable' : 'Enable', 'toggleDevice(' + pc.id + ',' + !pc.enabled + ')'], null, ['Remove', 'removeDevice(' + pc.id + ')', 'danger']]) + '</div>' +
+        acts([btn('Edit', 'editDevice(' + pc.id + ')')], [[pc.enabled ? 'Disable' : 'Enable', 'toggleDevice(' + pc.id + ',' + !pc.enabled + ')'], ...(inv ? [['Clear old report', 'clearReport(' + pc.id + ')']] : []), null, ['Remove', 'removeDevice(' + pc.id + ')', 'danger']]) + '</div>' +
       statCards([['Last seen', esc(ago(pc.last_seen_at)), esc(pc.last_ip || 'no address')], ['Phones', inv ? fmt(inv.phones.length) : '—', inv ? 'reported ' + esc(ago(pc.inventory_at)) : 'no report yet'],
         ['Browser accounts', inv ? fmt(inv.accounts.browser) : '—', 'on this server’s proxies'], ['Phone accounts', inv ? fmt(inv.accounts.phone) : '—', 'on this server’s proxies'],
         ['Leased proxies', inv ? fmt(Object.keys(inv.leases).length) : '—', 'in this PC’s pool'], ['Gemini today', fmt(pc.today.requests), fmt(pc.today.tokens) + ' tokens']]) +
       card('Phones', '', '', table(['Phone', 'Status', 'Last seen', ['Accounts', 'num'], ['Proxies in use', 'num']], phoneRows || emptyRow(5, inv ? 'No phones on this PC.' : 'This PC hasn’t reported yet. Phones show up once the app is updated and connected.'))) +
-      (inv ? accountsTable(accountsOf(pc), phonesOf(pc), true) : '') +
+      (inv ? accountsTable(accountsOf(pc), phonesOf(pc), true, staleNote([pc])) : '') +
       '<p class="faint small mono" style="margin:0">PC id ' + esc(pc.pc_id) + '</p>';
   } else if (sel.kind === 'browser') {
     const web = accountsOf(pc).filter((a) => !a.phone);
@@ -735,7 +750,7 @@ pages.users = async () => {
       statCards([['Accounts', fmt(pc.inventory ? pc.inventory.accounts.browser : web.length), 'browser profiles on this server’s proxies'],
         ['Need attention', fmt(web.filter((a) => a.stage === 'attention').length), 'Facebook asked to verify or log in'],
         ['Ready', fmt(web.filter((a) => a.stage === 'ready').length), 'no problems found']]) +
-      accountsTable(web, [], false);
+      accountsTable(web, [], false, staleNote([pc]));
   } else if (sel.kind === 'account') {
     const ph = account.phone ? phonesOf(pc).find((p) => p.id === account.phone) : null;
     const where = ph ? '<a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;phone&quot;, userId: ' + user.id + ', deviceId: ' + pc.id + ', phoneId: &quot;' + phoneKey(pc.id, ph.id) + '&quot; })">' + esc(ph.label) + '</a>' : 'Browser';
@@ -744,18 +759,19 @@ pages.users = async () => {
         '<a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;user&quot;, userId: ' + user.id + ' })">' + esc(user.name) + '</a></p></div>' +
         (account.lease ? btn('Lease history', "openLease('" + account.lease + "')") : '') + '</div>' +
       statCards([['Stage', esc(account.stage ? STAGES[account.stage][1] : 'unknown'), 'as the PC worked it out'], ['Runs on', ph ? esc(ph.label) : 'Browser', ph ? 'phone' : 'browser profile'],
-        ['Proxy', account.lease ? '<span class="mono small">' + esc(account.lease) + '</span>' : 'own', account.lease ? 'leased from this server' : 'not from this server'],
+        ['Proxy', account.lease ? '<span class="mono small">' + esc(leaseLabel(account.lease)) + '</span>' : 'own', account.lease ? 'leased from this server' : 'not from this server'],
         ['Reported', esc(ago(pc.inventory_at)), 'by ' + esc(pc.name)]]) +
       card('Why', '', '', '<div class="card-body">' + (account.reason ? esc(account.reason) : '<span class="faint">No details.</span>') + '</div>');
   } else {
     const inv = pc.inventory;
     const ids = Object.entries(inv.leases).filter(([, l]) => l.phones[phone.id]).map(([id, l]) => [id, l.phones[phone.id]]);
-    main = '<div class="panel-head"><div><h2 class="px-title">' + esc(phone.label) + '</h2><p class="muted" style="margin:2px 0 0">' + phoneStatus(phone) + ' Phone on <a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;pc&quot;, userId: ' + user.id + ', deviceId: ' + pc.id + ' })">' + esc(pc.name) + '</a> · ' +
+    main = '<div class="panel-head"><div><h2 class="px-title">' + esc(phone.label) + '</h2><p class="muted" style="margin:2px 0 0">' + phoneStatus(phone, pc.inventory_stale) + ' Phone on <a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;pc&quot;, userId: ' + user.id + ', deviceId: ' + pc.id + ' })">' + esc(pc.name) + '</a> · ' +
         '<a href="#users" onclick="event.preventDefault(); uGo({ kind: &quot;user&quot;, userId: ' + user.id + ' })">' + esc(user.name) + '</a></p></div></div>' +
+      staleNote([pc]) +
       statCards([['Android', esc(phone.android || '—'), esc(phone.model || 'model unknown')], ['Accounts', fmt(phone.accounts), 'on this phone'],
         ['Proxies in use', fmt(ids.length), 'leased from this server'], ['Last seen', esc(ago(phone.last_seen)), 'by its PC']]) +
-      accountsTable(accountsOf(pc).filter((a) => a.phone === phone.id), [phone], false) +
-      card('Leased proxies on this phone', '', '', table(['Lease', ['Accounts', 'num'], ''], ids.map(([id, n]) => '<tr><td class="mono">' + esc(id) + '</td><td class="num">' + fmt(n) + '</td><td>' + acts([btn('History', "openLease('" + id + "')")]) + '</td></tr>').join('') || emptyRow(3, 'No leased proxies on this phone.')));
+      accountsTable(accountsOf(pc).filter((a) => a.phone === phone.id), [phone], false, staleNote([pc])) +
+      card('Leased proxies on this phone', '', '', table(['Lease', ['Accounts', 'num'], ''], ids.map(([id, n]) => '<tr><td class="mono"' + tip(id) + '>' + esc(leaseLabel(id)) + '</td><td class="num">' + fmt(n) + '</td><td>' + acts([btn('History', "openLease('" + id + "')")]) + '</td></tr>').join('') || emptyRow(3, 'No leased proxies on this phone.')));
   }
   return '<div class="px-layout"><aside class="card tree">' + usersTree(users, devices) + '</aside><div class="px-main">' + main + '</div></div>';
 };
@@ -785,6 +801,8 @@ function revokeUserLeases(id) {
     submit: 'Revoke all', danger: true, fields: [{ name: 'note', label: 'Note (optional)', maxlength: 200, placeholder: 'For example: unpaid' }],
     onSubmit: async (v) => { const r = await api('/users/' + id + '/revoke-leases', { method: 'POST', body: { note: v.note.trim() } }); toast(r.revoked + ' lease(s) revoked'); } });
 }
+const clearReport = (id) => confirmAction('Clear this PC’s old report?', 'Its phones and accounts disappear from these pages until the PC reports again. Leases are not touched.', 'Clear report',
+  () => api('/devices/' + id + '/clear-report', { method: 'POST', body: {} }));
 const deleteUser = (id) => confirmAction('Delete this user?', 'This removes the user and their devices and ends all of their leases. Usage history is kept. This can’t be undone.', 'Delete user', () => api('/users/' + id, { method: 'DELETE' }));
 function enroll(id) {
   const u = userCache.find((x) => x.id === id) || { name: 'this user' };

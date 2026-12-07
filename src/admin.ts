@@ -29,7 +29,8 @@ interface Deps {
 export function adminRoutes({ cfg, store, clients, pool, users, leases, checker, names }: Deps) {
   const r = new Hono();
 
-  r.get('/', (c) => c.html(ADMIN_PAGE));
+  // No caching: after a server update the browser loads the new page, not the old one.
+  r.get('/', (c) => c.html(ADMIN_PAGE, 200, { 'cache-control': 'no-store' }));
 
   r.use('/api/*', async (c, next) => {
     const auth = c.req.header('authorization') ?? '';

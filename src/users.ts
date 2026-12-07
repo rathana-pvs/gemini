@@ -1,7 +1,7 @@
 import type { Db } from './db.js';
 import { newDeviceToken, newEnrollmentCode, sha256 } from './crypto.js';
 import type { ClientRegistry } from './clients.js';
-import type { Inventory } from './inventory.js';
+import { currentInventory, REPORT_STALE_MS, type Inventory } from './inventory.js';
 
 export const DEFAULT_ENROLLMENT_HOURS = 24;
 export const MAX_ENROLLMENT_HOURS = 24 * 30;
@@ -35,8 +35,6 @@ export class UserDirectory {
     const rows = await this.db.query(
       `select u.id, u.name, u.email, u.enabled, u.created_at, u.max_proxies,
          (select count(*) from gkr_devices d where d.user_id = u.id) as devices,
-         (select coalesce(sum(jsonb_array_length(coalesce(d.inventory->'phones', '[]'::jsonb))), 0) from gkr_devices d where d.user_id = u.id) as phones,
-         (select coalesce(sum((d.inventory#>>'{accounts,browser}')::int + (d.inventory#>>'{accounts,phone}')::int), 0) from gkr_devices d where d.user_id = u.id and d.inventory is not null) as accounts,
          (select count(*) from gkr_proxies h where h.holder_user_id = u.id) as proxies,
          (select count(*) from gkr_leases l where l.user_id = u.id and l.state = 'active') as leases,
          coalesce((select sum(g.requests) from gkr_usage g join gkr_devices d on d.client_id = g.client_id
@@ -46,6 +44,16 @@ export class UserDirectory {
        from gkr_users u order by u.id`,
       [day],
     );
+    // Phones and accounts come from each PC's latest report, read against the leases active now.
+    const totals = new Map<number, { phones: number; accounts: number }>();
+    for (const d of await this.listDevices(day)) {
+      const t = totals.get(d.user_id) ?? { phones: 0, accounts: 0 };
+      if (d.inventory) {
+        t.phones += d.inventory.phones.length;
+        t.accounts += d.inventory.accounts.browser + d.inventory.accounts.phone;
+      }
+      totals.set(d.user_id, t);
+    }
     return rows.map((r: any) => ({
       id: Number(r.id),
       name: r.name,
@@ -53,8 +61,8 @@ export class UserDirectory {
       enabled: !!r.enabled,
       created_at: Number(r.created_at),
       devices: Number(r.devices),
-      phones: Number(r.phones),
-      accounts: Number(r.accounts),
+      phones: totals.get(Number(r.id))?.phones ?? 0,
+      accounts: totals.get(Number(r.id))?.accounts ?? 0,
       proxies: { held: Number(r.proxies), max: num(r.max_proxies) },
       leases: Number(r.leases),
       today: { requests: Number(r.requests), tokens: Number(r.tokens) },
@@ -169,6 +177,8 @@ export class UserDirectory {
        order by d.user_id, d.id`,
       [day, userId ?? null],
     );
+    const active = await this.activeLeases(rows.map((r: any) => Number(r.user_id)));
+    const now = Date.now();
     return rows.map((r: any) => ({
       id: Number(r.id),
       user_id: Number(r.user_id),
@@ -181,9 +191,28 @@ export class UserDirectory {
       last_ip: r.last_ip,
       created_at: Number(r.created_at),
       today: { requests: Number(r.requests), tokens: Number(r.tokens) },
-      inventory: (r.inventory ?? null) as Inventory | null,
+      inventory: r.inventory ? currentInventory(r.inventory as Inventory, active) : null,
       inventory_at: Number(r.inventory_at) || null,
+      // No report for a while: the app is closed, or too old to report. What it last said may be out of date.
+      inventory_stale: !!r.inventory && now - Number(r.inventory_at) > REPORT_STALE_MS,
     }));
+  }
+
+  /** Active leases of these users, with the name of the proxy each is on (null when unnamed). */
+  private async activeLeases(userIds: number[]): Promise<Map<string, string | null>> {
+    if (!userIds.length) return new Map();
+    const rows = await this.db.query(
+      `select l.id, p.name from gkr_leases l left join gkr_proxies p on p.id = l.proxy_id
+       where l.state = 'active' and l.user_id = any($1::bigint[])`,
+      [[...new Set(userIds)]],
+    );
+    return new Map(rows.map((r: any) => [r.id as string, (r.name as string | null) ?? null]));
+  }
+
+  /** Forget a PC's report, for one that stopped sending them. The next report brings it back. */
+  async clearInventory(deviceId: number): Promise<boolean> {
+    const rows = await this.db.query('update gkr_devices set inventory = null, inventory_at = 0 where id = $1 returning id', [deviceId]);
+    return rows.length > 0;
   }
 
   /** Save the PC's latest report of its phones and accounts. */

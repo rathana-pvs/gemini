@@ -118,6 +118,12 @@ export function userAdmin(users: UserDirectory, leases: LeaseStore) {
     return ok ? c.json({ ok }) : c.json({ error: 'Device not found' }, 404);
   });
 
+  r.post('/devices/:id/clear-report', async (c) => {
+    const id = Number(c.req.param('id'));
+    if (!Number.isSafeInteger(id) || id <= 0) return c.json({ error: 'Invalid device ID' }, 400);
+    return (await users.clearInventory(id)) ? c.json({ ok: true }) : c.json({ error: 'Device not found' }, 404);
+  });
+
   r.delete('/devices/:id', async (c) => {
     const id = Number(c.req.param('id'));
     if (!validId(id)) return c.json({ error: 'Invalid device ID' }, 400);

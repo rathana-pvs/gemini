@@ -128,3 +128,32 @@ export function onlyOwnLeases(inv: Inventory, own: Set<string>): Inventory {
     account_list: inv.account_list.map((a) => (a.lease && !own.has(a.lease) ? { ...a, lease: null } : a)),
   };
 }
+
+/** A PC reports every 5 minutes; a report older than this is shown as out of date. */
+export const REPORT_STALE_MS = 15 * 60_000;
+
+/**
+ * The report as it stands now: accounts on leases that have since ended are dropped (with the phone and total
+ * counts they made up), leases that ended disappear, and each active lease gets its proxy's name for display.
+ */
+export function currentInventory(inv: Inventory, active: Map<string, string | null>):
+  Inventory & { lease_names: Record<string, string | null> } {
+  const gone = inv.account_list.filter((a) => a.lease && !active.has(a.lease));
+  const perPhone = new Map<string, number>();
+  for (const a of gone) if (a.phone) perPhone.set(a.phone, (perPhone.get(a.phone) ?? 0) + 1);
+  const goneOnPhones = gone.filter((a) => a.phone).length;
+  const leases = Object.fromEntries(Object.entries(inv.leases).filter(([id]) => active.has(id)));
+  const named = new Set([...Object.keys(leases), ...inv.account_list.map((a) => a.lease).filter((l): l is string => !!l && active.has(l))]);
+  return {
+    phones: inv.phones
+      .map((p) => ({ ...p, accounts: Math.max(0, p.accounts - (perPhone.get(p.id) ?? 0)) }))
+      .filter((p) => p.accounts > 0 || !perPhone.has(p.id)),
+    accounts: {
+      browser: Math.max(0, inv.accounts.browser - (gone.length - goneOnPhones)),
+      phone: Math.max(0, inv.accounts.phone - goneOnPhones),
+    },
+    account_list: inv.account_list.filter((a) => !gone.includes(a)),
+    leases,
+    lease_names: Object.fromEntries([...named].map((id) => [id, active.get(id) ?? null])),
+  };
+}

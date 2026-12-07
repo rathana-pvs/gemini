@@ -740,13 +740,15 @@ test('per-user proxy limit, revoking all leases of a user, and proxy time for bi
   const pc = (await json(admin(`/devices?user_id=${userId}`)))[0];
   assert.deepEqual(pc.inventory.phones[1], { id: 'ph_bbbb2222', label: 'Galaxy', model: null, android: null, accounts: 1, last_seen: null, status: null, busy: false });
   assert.deepEqual([pc.inventory.phones[0].status, pc.inventory.phones[0].busy], ['online', true]);
-  assert.deepEqual(pc.inventory.leases, { [mine]: good.leases[mine] });
-  assert.deepEqual(pc.inventory.account_list, [
-    { id: 'ac_11112222', name: 'Page 1', phone: 'ph_aaaa1111', stage: 'attention', reason: 'Facebook asked to log in', lease: mine },
-    { id: 'ac_33334444', name: 'Page 2', phone: null, stage: null, reason: null, lease: null }]);
+  // The user's lease is saved, but it has ended: the admin pages leave it and its account out (3 → 2 on the phone).
+  const [saved] = await db.query('select inventory from gkr_devices where id = $1', [pc.id]);
+  assert.deepEqual(saved.inventory.leases, { [mine]: good.leases[mine] });
+  assert.deepEqual(pc.inventory.leases, {});
+  assert.deepEqual(pc.inventory.account_list, [{ id: 'ac_33334444', name: 'Page 2', phone: null, stage: null, reason: null, lease: null }]);
+  assert.deepEqual([pc.inventory.phones[0].accounts, pc.inventory.accounts], [2, { browser: 2, phone: 3 }]);
   assert.ok(pc.inventory_at > 0);
   const listed = await erin();
-  assert.deepEqual([listed.devices, listed.phones, listed.accounts], [1, 2, 6]);
+  assert.deepEqual([listed.devices, listed.phones, listed.accounts], [1, 2, 5]);
 
   // Billing: leases on one proxy are merged (profiles sharing it count once) and cut to the period;
   // a lease whose proxy was deleted counts on its own.
@@ -1161,4 +1163,49 @@ test('the relay logs in by proxy name and follows the name to its new upstream',
     for (const s of sockets) s.destroy();
     for (const srv of [target, ua, ub]) srv.close();
   }
+});
+
+test('a PC report is read against the leases active now, is flagged when old, and can be cleared', async () => {
+  const app = createGateway(loadConfig({
+    MASTER_KEY: 'master-key-for-tests-123', ADMIN_TOKEN: ADMIN, LOG_REQUESTS: 'false', RELAY_HOST: 'relay.example.test',
+  }), db).app;
+  await admin('/names/settings', { method: 'PATCH', body: JSON.stringify({ sparesPerCity: 0 }) });
+  await checkedProxy('http://r1:p@127.0.0.1:7201', 'rep-a', 'Seoul');
+  await checkedProxy('http://r2:p@127.0.0.1:7202', 'rep-b', 'Seoul');
+  await adminPost('/names/maintain', {});
+  const frank = await enrolledDevice('Frank', 'pc-frank');
+  const call = (method: string, path: string, body?: unknown) => app.request('/api' + path, {
+    method, headers: { authorization: `Bearer ${frank.token}`, 'content-type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const one = await jsonOf(call('POST', '/proxies/leases', { profile_id: 's1', city: 'SEL' }));
+  const two = await jsonOf(call('POST', '/proxies/leases', { profile_id: 's2', city: 'SEL' }));
+  const phone = { id: 'ph_abcdef', label: 'Pixel', model: null, android: null, accounts: 2, last_seen: null, status: 'online', busy: false };
+  assert.equal((await call('PUT', '/me/inventory', {
+    phones: [phone], accounts: { browser: 1, phone: 2 },
+    account_list: [
+      { id: 'ac_aaaaaaaa1', name: 'A', phone: 'ph_abcdef', stage: 'ready', reason: null, lease: one.id },
+      { id: 'ac_aaaaaaaa2', name: 'B', phone: 'ph_abcdef', stage: 'new', reason: null, lease: two.id },
+      { id: 'ac_aaaaaaaa3', name: 'C', phone: null, stage: 'new', reason: null, lease: two.id },
+    ],
+    leases: { [one.id]: { browser: 0, phones: { ph_abcdef: 1 } }, [two.id]: { browser: 1, phones: { ph_abcdef: 1 } } },
+  })).status, 200);
+  const device = async () => (await jsonOf(admin(`/devices?user_id=${frank.userId}`)))[0];
+  let d = await device();
+  assert.deepEqual(d.inventory.lease_names, { [one.id]: one.name, [two.id]: two.name });
+  assert.equal(d.inventory_stale, false);
+
+  // The second lease ends (released on the server): its accounts and their counts drop out of the report.
+  assert.equal((await call('DELETE', `/proxies/leases/${two.id}`)).status, 200);
+  d = await device();
+  assert.deepEqual(d.inventory.account_list.map((a: any) => a.name), ['A']);
+  assert.deepEqual([d.inventory.accounts, d.inventory.phones[0].accounts, Object.keys(d.inventory.leases)], [{ browser: 0, phone: 1 }, 1, [one.id]]);
+  const user = (await jsonOf(admin('/users'))).find((u: any) => u.id === frank.userId);
+  assert.deepEqual([user.phones, user.accounts], [1, 1]);
+
+  // No report for a while: flagged as out of date. Clearing forgets it until the next report.
+  await db.query('update gkr_devices set inventory_at = $2 where id = $1', [d.id, Date.now() - 60 * 60_000]);
+  assert.equal((await device()).inventory_stale, true);
+  assert.equal((await adminPost(`/devices/${d.id}/clear-report`, {})).status, 200);
+  d = await device();
+  assert.deepEqual([d.inventory, d.inventory_stale], [null, false]);
 });
